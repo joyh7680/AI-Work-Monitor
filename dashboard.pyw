@@ -9,7 +9,9 @@ import threading
 import time
 import tkinter as tk
 from tkinter import font, messagebox
+from datetime import date, timedelta
 from functools import lru_cache
+from itertools import groupby
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -169,6 +171,10 @@ class Dashboard:
         self.small = False
         self.tab = self.offset = 0
         self.hover = None
+        self.editing = False
+        self.selected = {}  # Turn fingerprint -> manual, all, or yesterday.
+        self.notice = ""
+        self.notice_timer = None
         self.tasks = []
         self.hidden = HiddenTasks()
         self.pins = PinnedTasks()  # Tasks kept at the top of the list; self.pinned is the window.
@@ -226,6 +232,7 @@ class Dashboard:
                 widget.bind("<Button-2>", handler)
                 widget.bind("<Control-Button-1>", handler)
         root.bind("<Command-z>" if MAC else "<Control-z>", lambda e: self.undo())
+        root.bind("<Escape>", lambda e: self.toggle_edit() if self.editing else None)
         root.bind("<MouseWheel>", lambda e: self.scroll(-e.delta * (12 if MAC else 0.5)))
         for key, amount in (("Down", 60), ("Up", -60), ("Next", 280), ("Prior", -280), ("Home", -100000)):
             root.bind("<"+key+">", lambda e, d=amount: None if isinstance(e.widget, tk.Entry) else self.scroll(d))
@@ -525,6 +532,8 @@ class Dashboard:
     def toggle_size(self):
         self.small = not self.small
         if self.small:
+            self.editing = False
+            self.selected.clear()
             self.root.focus_set()
             self.normal_size = self.root.geometry().split("+")[0].split("-")[0]
             self.root.minsize(self.px(380), self.px(110))
@@ -539,6 +548,10 @@ class Dashboard:
     def select(self, tab):
         if self.small:
             self.toggle_size()
+        if self.tab != tab:
+            self.selected.clear()
+        if tab == TODO_TAB:
+            self.editing = False
         self.tab, self.offset, self.hover = tab, 0, None
         self.render()
         if self.tab == TODO_TAB:
@@ -586,6 +599,17 @@ class Dashboard:
         return next((key for left,top,right,bottom,key in self.pin_spots if left <= x <= right and top <= y <= bottom), None)
 
     def card_click(self, e):
+        if self.editing:
+            key = self.card_at(e)
+            task = next((t for t in self.tasks if t.key == key), None)
+            if task:
+                fingerprint = task.fingerprint
+                if fingerprint in self.selected:
+                    del self.selected[fingerprint]
+                else:
+                    self.selected[fingerprint] = "manual"
+                self.render()
+            return
         pin = self.pin_at(e)
         if pin:
             self.toggle_task_pin(pin)
@@ -656,6 +680,8 @@ class Dashboard:
             self.root.clipboard_append("claude --resume " + session)
 
     def card_menu(self, e):
+        if self.editing:
+            return
         key = self.card_at(e)
         task = next((t for t in self.tasks if t.key == key), None)
         if task is None:
@@ -673,10 +699,10 @@ class Dashboard:
             self.settings_menu(e)
             return
         left, top, right, bottom = self.finished_bounds
-        if not (left <= e.x/self.scale <= right and top <= e.y/self.scale <= bottom):
+        if self.editing or not (left <= e.x/self.scale <= right and top <= e.y/self.scale <= bottom):
             return
         # Keep the menu count and the deletion target fixed while new events arrive.
-        finished = self.finished
+        finished = [task for task in self.finished if task.key not in self.pins]
         self.menu.delete(0, "end")
         self.menu.add_command(label=f"종료 목록 모두 삭제 ({len(finished)}건)",
                               state="normal" if finished else "disabled",
@@ -688,6 +714,53 @@ class Dashboard:
             self.menu.tk_popup(e.x_root, e.y_root)
         finally:
             self.menu.grab_release()
+
+    def toggle_edit(self):
+        self.editing = not self.editing
+        self.selected.clear()
+        self.hover = None
+        self.render()
+
+    def sync_selection(self, rows, today):
+        # Keep the original selection across refreshes, never adding newly arrived turns.
+        available, eligible, yesterday = set(), set(), set()
+        previous_day = today - timedelta(days=1)
+        for task, state in rows:
+            key = task.fingerprint
+            available.add(key)
+            if task.key in self.pins or GROUP[state] == 1:
+                continue
+            eligible.add(key)
+            if date.fromtimestamp(task.last) == previous_day:
+                yesterday.add(key)
+        valid = {"manual": available, "all": eligible, "yesterday": yesterday}
+        self.selected = {key: mode for key, mode in self.selected.items() if key in valid[mode]}
+        return eligible, yesterday
+
+    def select_many(self, keys, mode):
+        if mode == "yesterday":
+            self.selected = dict.fromkeys(keys, mode)
+        elif keys <= self.selected.keys():
+            self.selected.clear()
+        else:
+            self.selected.update(dict.fromkeys(keys, mode))
+        self.render()
+
+    def delete_selected(self):
+        now = time.time()
+        rows = [(t, self.status(t, now)) for t in self.visible()]
+        rows = [(t, s) for t, s in rows if not self.tab or GROUP[s] == self.tab]
+        self.sync_selection(rows, date.fromtimestamp(now))
+        tasks = [t for t, _ in rows if t.fingerprint in self.selected]
+        if tasks:
+            self.change_hidden(tasks)
+        else:
+            self.render()
+
+    def clear_notice(self):
+        self.notice = ""
+        self.notice_timer = None
+        self.render()
 
     def undo(self):
         if self.tab == TODO_TAB and not self.small:
@@ -708,6 +781,13 @@ class Dashboard:
             return
         for task in tasks:
             self.flash.pop(task.key, None)
+        if self.notice_timer is not None:
+            self.root.after_cancel(self.notice_timer)
+        self.notice = "" if restore else f"{len(tasks)}개 항목을 삭제했습니다."
+        self.notice_timer = self.root.after(2000, self.clear_notice) if self.notice else None
+        if not restore:
+            self.editing = False
+            self.selected.clear()
         self.hover = None
         self.listing.config(cursor="")
         self.render()
@@ -742,13 +822,12 @@ class Dashboard:
 
     def render(self):
         now = time.time()
+        today = date.fromtimestamp(now)
         c, w, h = self.canvas, self.width, self.height
         c.delete("all")
         self.buttons.clear()
-        rows = [(task, self.status(task, now)) for task in self.tasks if task.fingerprint not in self.hidden.entries]
+        rows = [(task, self.status(task, now)) for task in self.visible()]
         self.finished = [t for t,s in rows if GROUP[s] == 3]
-        rows.sort(key=lambda pair: (self.pins.order(pair[0].key), GROUP[pair[1]],
-                                    -pair[0].start if pair[1]=="active" else -pair[0].last))
         counts = [len(rows)] + [sum(GROUP[s] == i for _,s in rows) for i in (1,2,3)]
         self.box(c, 16, 14, 48, 46, "#103E43", 9)
         for i, bar in enumerate((8, 18, 12)):
@@ -757,12 +836,16 @@ class Dashboard:
         self.text(c, 58, 29, "AI 작업", 19, INK, True)
         color = AMBER if self.warning else (MUTED if self.loading else TEAL)
         self.dot(c, 133, 31, 4, color)
-        # Header buttons from the right edge, sized to fit three beside the status at the minimum width.
         header = ((w-184, 46, "숨기기", self.hide_window, False),
                   (w-133, 52, "고정 중" if self.pinned else "창 고정", self.toggle_pin, self.pinned),
                   (w-76, 60, "펼치기" if self.small else "작게 보기", self.toggle_size, False))
-        self.text(c, 143, 30, "확인 필요" if self.warning else ("연결 중" if self.loading else "실시간"), 12, color, True,
-                  width=header[0][0]-149)
+        if self.editing:
+            header = ((w-96, 80, "편집 완료", self.toggle_edit, True),)
+        elif not self.small and self.tab != TODO_TAB:
+            header = ((w-231, 42, "편집", self.toggle_edit, False),) + header
+        if header[0][0] >= 192:
+            self.text(c, 143, 30, "확인 필요" if self.warning else ("연결 중" if self.loading else "실시간"),
+                      12, color, True, width=header[0][0]-149)
         for x, width, label, action, on in header:
             self.box(c, x, 14, x+width, 46, "#D7EEE9" if on else PAPER, 8, "" if on else LINE)
             self.text(c, x+width/2, 30, label, 12, TEAL if on else MUTED, True, "center")
@@ -801,21 +884,53 @@ class Dashboard:
         if self.small:
             self.listing.place_forget()
             return
-        height = max(1, h-151)
-        self.listing.place(x=0, y=self.px(110), width=self.px(w), height=self.px(height))
         rows = [(t,s) for t,s in rows if not self.tab or GROUP[s]==self.tab]
-        self.draw_rows(rows, height, now)
+        top, footer_height = (146, 54) if self.editing else (106, 41)
+        height = max(1, h-top-footer_height)
+        self.listing.place(x=0, y=self.px(top), width=self.px(w), height=self.px(height))
+        if self.editing:
+            self.draw_edit_controls(rows, today)
+        self.draw_rows(rows, height, now, today)
+        if self.editing:
+            return
         update = time.strftime("%H:%M:%S", time.localtime(self.checked))
-        footer = self.warning or ("기록을 읽고 있습니다." if self.loading else f"최근 24시간  ·  {update} 갱신")
-        self.text(c, 17, h-20, footer, 12, AMBER if self.warning else MUTED, width=w-146)
+        footer = self.notice or self.warning or ("기록을 읽고 있습니다." if self.loading else f"최근 24시간  ·  {update} 갱신")
+        self.text(c, 17, h-20, footer, 12, TEAL if self.notice else AMBER if self.warning else MUTED, width=w-146)
         self.text(c, w-17, h-20, "우클릭으로 목록 삭제", 12, MUTED, anchor="e")
 
-    def draw_rows(self, rows, height, now):
+    def checkbox(self, c, x, y, checked, partial=False, enabled=True):
+        fill = TEAL if checked or partial else PAPER
+        self.box(c, x-9, y-9, x+9, y+9, fill, 5, "" if checked or partial else "#8798AB" if enabled else LINE)
+        if checked or partial:
+            points = (x-5,y, x-1,y+4, x+5,y-4) if checked else (x-5,y, x+5,y)
+            c.create_line(*map(self.px, points), fill=PAPER, width=self.px(2))
+
+    def draw_edit_controls(self, rows, today):
+        c, w, h = self.canvas, self.width, self.height
+        eligible, yesterday = self.sync_selection(rows, today)
+        checked = bool(eligible) and eligible <= self.selected.keys()
+        self.checkbox(c, 37, 124, checked, bool(eligible & self.selected.keys()), bool(eligible))
+        self.text(c, 55, 124, "전체 선택", 13, INK if eligible else MUTED, True)
+        if eligible:
+            self.buttons.append((15,105,120,143,lambda: self.select_many(eligible, "all")))
+        self.box(c, w-155, 107, w-15, 141, PAPER if yesterday else BG, 8, LINE)
+        self.text(c, w-85, 124, f"어제 항목 선택 ({len(yesterday)})", 12, BLUE if yesterday else MUTED, True, "center")
+        if yesterday:
+            self.buttons.append((w-155,107,w-15,141,lambda: self.select_many(yesterday, "yesterday")))
+        self.text(c, 17, h-27, f"{len(self.selected)}개 선택됨", 14, TEAL if self.selected else MUTED, True)
+        self.text(c, 112, h-27, "고정·진행 중은 개별 선택", 11, MUTED, width=w-244)
+        self.box(c, w-115, h-45, w-15, h-9, "#C43843" if self.selected else "#E3E9F0", 9)
+        self.text(c, w-65, h-27, "선택 삭제", 13, PAPER if self.selected else MUTED, True, "center")
+        if self.selected:
+            self.buttons.append((w-115,h-45,w-15,h-9,self.delete_selected))
+
+    def draw_rows(self, rows, height, now, today):
         c, w = self.listing, self.width
         c.delete("all")
         self.cards.clear()
         self.pin_spots.clear()
         if not rows:
+            self.offset = 0
             msg = ("최근 24시간 내 작업이 없습니다.", "진행 중인 작업이 없습니다.",
                    "확인이 필요한 작업이 없습니다.", "최근에 종료된 작업이 없습니다.")[self.tab]
             if self.loading:
@@ -824,18 +939,44 @@ class Dashboard:
                 msg = "모든 작업을 목록에서 삭제했습니다."
             self.text(c,w/2,height/2,self.warning or msg,14,MUTED,True,"center")
             return
-        sizes = [115 if GROUP[s] != 3 else 88 for _,s in rows]
-        total = sum(sizes) - 9
+
+        def section(row):
+            task = row[0]
+            return None if task.key in self.pins else date.fromtimestamp(task.last)
+
+        def card_height(state):
+            return 106 if GROUP[state] != 3 else 79
+
+        def sort_key(row):
+            task, state = row
+            day = date.fromtimestamp(task.last)
+            stamp = task.start if state == "active" else task.last
+            return self.pins.order(task.key), -day.toordinal(), GROUP[state], -stamp
+
+        rows.sort(key=sort_key)
+        groups = [(day, list(items)) for day, items in groupby(rows, section)]
+        headings = {None: "고정", today: "오늘", today - timedelta(days=1): "어제"}
+        total = 28 * len(groups) + sum(card_height(s) + 9 for _,s in rows) - 9
         self.offset = min(self.offset, max(0, total-height))
         y = -self.offset
-        for (task, state), size in zip(rows, sizes):
+        for day, items in groups:
             if y >= height:
                 break
-            bottom = y+size-9
-            if bottom > 0:
-                self.cards.append((y, bottom, task.key))
-                self.draw_card(c, task, state, now, y, bottom)
-            y += size
+            if y+28 > 0:
+                name = headings.get(day) or day.strftime("%m월 %d일")
+                title = f"{name}  {len(items)}건"
+                self.text(c, 17, y+12, title, 12, TEAL if day is None else MUTED, True)
+                left = 28 + self.typeface(12, True).measure(title) / self.scale
+                c.create_line(*map(self.px, (left, y+12, w-16, y+12)), fill=LINE)
+            y += 28
+            for task, state in items:
+                if y >= height:
+                    break
+                bottom = y + card_height(state)
+                if bottom > 0:
+                    self.cards.append((y, bottom, task.key))
+                    self.draw_card(c, task, state, now, y, bottom)
+                y = bottom + 9
         if total > height:
             thumb = max(24,height*height/total)
             top = (height-thumb)*self.offset/(total-height)
@@ -853,15 +994,20 @@ class Dashboard:
         label, color, tint = LABELS[state]
         new = state=="done" and task.key in self.flash
         highlight = self.hover == task.key or new
-        self.box(c,15,y+1,w-15,bottom-1,"#F9FCFF" if highlight else PAPER,12,color if highlight else LINE)
+        selected = task.fingerprint in self.selected
+        fill = "#EAF8F5" if selected else "#F9FCFF" if highlight else PAPER
+        self.box(c,15,y+1,w-15,bottom-1,fill,12,TEAL if selected else color if highlight else LINE)
         pinned = task.key in self.pins
         if pinned:
             self.box(c,17,y+14,21,bottom-14,TEAL,2)
-        self.box(c,29,y+13,105,y+36,tint,7)
-        self.text(c,67,y+24,label,12,color,True,"center")
+        inset = 30 if self.editing else 0
+        if self.editing:
+            self.checkbox(c, 37, y+24, selected)
+        self.box(c,29+inset,y+13,105+inset,y+36,tint,7)
+        self.text(c,67+inset,y+24,label,12,color,True,"center")
         source, tone = SOURCES.get(task.kind, (task.kind, MUTED))
-        x = 115 + self.typeface(12, True).measure(source) / self.scale + 10
-        self.text(c,115,y+24,source,12,tone,True)
+        x = 115 + inset + self.typeface(12, True).measure(source) / self.scale + 10
+        self.text(c,115+inset,y+24,source,12,tone,True)
         if state == "active":
             stamp = elapsed(now-task.start) + " 경과"
         elif state == "running":
@@ -869,16 +1015,20 @@ class Dashboard:
         elif state in ("waiting", "stale"):
             stamp = elapsed(now-task.last) + " 전"
         else:
-            fmt = "%H:%M" if time.localtime(now)[:3] == time.localtime(task.last)[:3] else "어제 %H:%M"
+            fmt = "%m/%d %H:%M" if pinned and date.fromtimestamp(now) != date.fromtimestamp(task.last) else "%H:%M"
             stamp = "방금 완료" if new else time.strftime(fmt, time.localtime(task.last))
         # The pin sits just left of the time, so the project name gives way at narrow widths.
         pin = w - 30 - self.typeface(12, new).measure(stamp) / self.scale - 16
-        self.text(c,x,y+24,task.project,12,MUTED,width=max(0,pin-x-14))
-        self.draw_pin(c, pin, y+24, pinned, self.hover == task.key)
-        self.pin_spots.append((pin-11, y+12, pin+11, y+36, task.key))
+        if pin-x > 26:
+            self.text(c,x,y+24,task.project,12,MUTED,width=pin-x-14)
+        if not self.editing or pinned:
+            self.draw_pin(c, pin, y+24, pinned, self.hover == task.key)
+        if not self.editing:
+            self.pin_spots.append((pin-11, y+12, pin+11, y+36, task.key))
         self.text(c,w-30,y+24,stamp,12,color if new else MUTED,new,"e")
-        self.text(c,30,y+55,task.title,16,INK,True,width=w-90)
-        self.text(c,w-30,y+54,"›",21,color if highlight else "#8798AB",False,"e")
+        self.text(c,30+inset,y+55,task.title,16,INK,True,width=w-90)
+        if not self.editing:
+            self.text(c,w-30,y+54,"›",21,color if highlight else "#8798AB",False,"e")
         if state == "active":
             note = task.note or "요청을 처리하고 있습니다."
         elif state == "running":
@@ -891,7 +1041,7 @@ class Dashboard:
             note = f"{minutes}분 이상 새 기록이 없습니다. 대화에서 상태를 확인하세요."
         else:
             return
-        self.text(c,30,y+82,note,13,MUTED if state in ("active", "running") else AMBER,width=w-61)
+        self.text(c,30+inset,y+82,note,13,MUTED if state in ("active", "running") else AMBER,width=w-61-inset)
 
 
 def main():
