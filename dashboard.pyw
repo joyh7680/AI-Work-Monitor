@@ -22,6 +22,7 @@ from sources import LABELS as SOURCES, Sources
 TITLE = "AI 작업 현황 | Codex · Claude Code"
 MAC = sys.platform == "darwin"
 WINDOWS = sys.platform == "win32"
+MENU = MAC or WINDOWS  # A menu bar or tray icon carries the pet's controls and the task list.
 TODO_TAB = -1
 UNDO_KEY = "⌘Z" if MAC else "Ctrl+Z"
 BG, PAPER, INK, MUTED = "#F1F4F8", "#FFFFFF", "#172439", "#5C6C80"
@@ -129,11 +130,11 @@ def hand_over(tab):
     existing = user.FindWindowW("TkTopLevel", TITLE)
     if not existing:
         return False
-    if tab is not None:
-        try:
-            SHOW_REQUEST.write_text(tab, encoding="utf-8")
-        except OSError:
-            pass
+    try:
+        # Always ask, so a window hidden with the 숨기기 button also comes back.
+        SHOW_REQUEST.write_text(tab or "", encoding="utf-8")
+    except OSError:
+        pass
     user.ShowWindow(existing, 9)  # SW_RESTORE
     user.SetForegroundWindow(existing)
     return True
@@ -175,6 +176,8 @@ class Dashboard:
         self.settings = Settings()
         self.seen = None
         self.exported = None
+        self.pet = None
+        self.window_hidden = False  # Hidden by the 숨기기 button; the pet or the menu brings it back.
         self.menu = tk.Menu(root, tearoff=False)
         self.flash = {}
         self.checked = 0
@@ -236,6 +239,8 @@ class Dashboard:
             root.bind("<Command-comma>", lambda e: self.settings_menu(None))
         root.protocol("WM_DELETE_WINDOW", self.close)
         self.claim_instance()
+        if self.settings["pet"] or MENU:
+            self.toggle_pet(True)
         threading.Thread(target=watch, args=(self.results, self.stop, self.pins), daemon=True).start()
         self.tick()
 
@@ -261,14 +266,35 @@ class Dashboard:
         return task.status(now, self.settings.stale)
 
     def bring_front(self, tab=None):
+        """Show the window in front with focus, even when hidden, minimized or behind other windows."""
+        withdrawn = self.window_hidden or self.root.state() == "withdrawn"
+        self.window_hidden = False
         self.root.deiconify()
         self.root.lift()
         self.root.attributes("-topmost", True)
         if not self.pinned:
             self.root.after(300, lambda: self.root.attributes("-topmost", False))
         self.root.focus_force()
+        if MAC:
+            if withdrawn and self.pinned:
+                macwindow.float_window(TITLE, True)  # Float over full-screen apps again.
+            # Tk cannot activate an app without a Dock icon (pinned), so ask AppKit.
+            macwindow.activate(TITLE)
         if tab is not None:
             self.select(tab)
+
+    def can_hide(self):
+        """Hide only while the pet or the menu bar (tray) icon can bring the window back."""
+        return bool(self.pet and self.pet.reachable())
+
+    def hide_window(self):
+        if not self.can_hide():
+            place = "메뉴 막대" if MAC else "알림 영역"
+            messagebox.showinfo(TITLE, f"펫과 {place} 아이콘이 없어서 창을 숨기면 다시 열 수 없습니다.\n"
+                                "창을 숨기지 않았습니다.", parent=self.root)
+            return
+        self.window_hidden = True
+        self.root.withdraw()
 
     def open_url(self, *urls):
         """Handle aiworkmonitor://show?tab=attention from other apps."""
@@ -294,10 +320,12 @@ class Dashboard:
         stale.add_radiobutton(label="끄기", value=0, variable=self.stale_choice,
                               command=lambda: self.change("stale_minutes", 0))
         menu.add_cascade(label="오래 조용하면 확인 필요로 표시", menu=stale)
-        for key, label in (("notify", "상태가 바뀌면 알림 보내기"), ("export_titles", "상태 파일에 작업 제목 포함")):
-            if key == "notify" and not (MAC or WINDOWS):
+        for key, label in (("notify", "상태가 바뀌면 알림 보내기"), ("pet", "바탕화면 펫 보이기"),
+                           ("export_titles", "상태 파일에 작업 제목 포함")):
+            if key == "notify" and not MENU:
                 continue
             var = tk.BooleanVar(value=self.settings[key])
+            setattr(self, "var_" + key, var)
             menu.add_checkbutton(label=label, variable=var, command=lambda k=key, v=var: self.change(k, v.get()))
         menu.add_separator()
         if claude_hooks.installed():
@@ -316,6 +344,8 @@ class Dashboard:
         except OSError:
             messagebox.showerror(TITLE, "설정을 저장하지 못했습니다.", parent=self.root)
             return
+        if key == "pet":
+            self.toggle_pet(value)
         self.exported = None
         self.render()
 
@@ -333,11 +363,57 @@ class Dashboard:
             return
         messagebox.showinfo(TITLE, "훅을 연결했습니다." if on else "훅 연결을 해제했습니다.", parent=self.root)
 
+    def toggle_pet(self, on):
+        if MENU and self.pet:
+            self.pet.show(on)  # The menu bar or tray icon stays; only the pet hides.
+            return
+        if (on or MENU) and not self.pet:
+            from pet import Pet
+            config = {"size": self.settings["pet_size"], "bubbles": self.settings["pet_bubbles"],
+                      "still": self.settings["pet_still"], "visible": bool(self.settings["pet"])}
+            try:
+                self.pet = Pet(self.root, lambda: self.bring_front(TABS["attention"] if self.attention() else None),
+                               name=self.settings["pet_path"] or None, on_command=self.pet_command, config=config)
+            except (IndexError, OSError, ValueError, KeyError, tk.TclError):
+                self.pet = None  # The pet's pictures are missing or unreadable; the dashboard still works.
+        elif not on and self.pet:
+            self.pet.destroy()
+            self.pet = None
+
+    def pet_command(self, word, argument):
+        """A choice from the menu bar icon (macOS) or the tray icon (Windows)."""
+        if word == "dashboard":
+            self.bring_front()
+        elif word == "settings":
+            self.bring_front()
+            self.root.after(150, lambda: self.settings_menu(None))
+        elif word == "quit":
+            self.close()
+        elif word == "open":
+            self.open_task(argument)
+        elif word == "size":
+            try:
+                size = float(argument)
+            except ValueError:
+                return
+            if size in Settings.PET_SIZES:
+                self.change("pet_size", size)
+        elif word == "pet":
+            self.change("pet_path", argument)
+        elif word in ("bubbles", "still", "visible"):
+            self.change({"bubbles": "pet_bubbles", "still": "pet_still", "visible": "pet"}[word], argument == "1")
+            if word == "visible" and hasattr(self, "var_pet"):
+                self.var_pet.set(argument == "1")
+
+    def attention(self):
+        now = time.time()
+        return any(GROUP[self.status(t, now)] == 2 for t in self.visible())
+
     def visible(self):
         return [t for t in self.tasks if t.fingerprint not in self.hidden.entries]
 
     def announce(self, tasks):
-        """Tell the user, by notification, when a task needs them or ends."""
+        """Tell the user, by notification and the pet, when a task needs them or ends."""
         now = time.time()
         current = {t.key: (self.status(t, now), t) for t in tasks if t.fingerprint not in self.hidden.entries}
         if self.seen is not None:
@@ -356,7 +432,18 @@ class Dashboard:
                     continue
                 if self.settings["notify"]:
                     notify(name, message)
+                if self.pet:
+                    self.pet.say(f"{name}\n{message}", alert=state != "done", done=state == "done")
         self.seen = {key: state for key, (state, _) in current.items()}
+        if self.pet and MENU:
+            self.pet.tasks(self.summary(current), [
+                {"key": key, "title": (task.project or task.title or "")[:40], "state": LABELS[state][0]}
+                for key, (state, task) in sorted(current.items(), key=lambda kv: (self.pins.order(kv[0]), GROUP[kv[1][0]], -kv[1][1].last))
+                if GROUP[state] < 3])
+        if self.pet:
+            states = [s for s, _ in current.values()]
+            self.pet.mood("alert" if any(GROUP[s] == 2 for s in states)
+                          else "busy" if any(GROUP[s] == 1 for s in states) else "idle")
 
     def export(self):
         """Write a small summary other apps can read; no prompts unless the user allows titles."""
@@ -486,6 +573,14 @@ class Dashboard:
 
     def card_hover(self, e):
         self.set_hover(self.card_at(e))
+
+    @staticmethod
+    def summary(current):
+        counts = {group: sum(GROUP[s] == group for s, _ in current.values()) for group in (1, 2)}
+        parts = [f"진행 중 {counts[1]}"] if counts[1] else []
+        if counts[2]:
+            parts.append(f"확인 필요 {counts[2]}")
+        return " · ".join(parts)
 
     def pin_at(self, e):
         x, y = e.x/self.scale, e.y/self.scale
@@ -646,6 +741,8 @@ class Dashboard:
                 self.export()
         self.flash = {k:v for k,v in self.flash.items() if v > time.time()}
         self.check_show_request()
+        if self.window_hidden and not self.can_hide():
+            self.bring_front()  # The pet and the menu are gone, so nothing else could show the window.
         self.render()
         self.root.after(300 if self.loading else 1000, self.tick)
 
@@ -666,13 +763,16 @@ class Dashboard:
         self.text(c, 58, 29, "AI 작업", 19, INK, True)
         color = AMBER if self.warning else (MUTED if self.loading else TEAL)
         self.dot(c, 133, 31, 4, color)
-        self.text(c, 143, 30, "확인 필요" if self.warning else ("연결 중" if self.loading else "실시간"), 12, color, True)
-        for x, label, action, on in (
-            (w-165, "고정 중" if self.pinned else "창 고정", self.toggle_pin, self.pinned),
-            (w-87, "펼치기" if self.small else "작게 보기", self.toggle_size, False)):
-            self.box(c, x, 14, x+71, 46, "#D7EEE9" if on else PAPER, 8, "" if on else LINE)
-            self.text(c, x+35, 30, label, 12, TEAL if on else MUTED, True, "center")
-            self.buttons.append((x,14,x+71,46,action))
+        # Header buttons from the right edge, sized to fit three beside the status at the minimum width.
+        header = ((w-184, 46, "숨기기", self.hide_window, False),
+                  (w-133, 52, "고정 중" if self.pinned else "창 고정", self.toggle_pin, self.pinned),
+                  (w-76, 60, "펼치기" if self.small else "작게 보기", self.toggle_size, False))
+        self.text(c, 143, 30, "확인 필요" if self.warning else ("연결 중" if self.loading else "실시간"), 12, color, True,
+                  width=header[0][0]-149)
+        for x, width, label, action, on in header:
+            self.box(c, x, 14, x+width, 46, "#D7EEE9" if on else PAPER, 8, "" if on else LINE)
+            self.text(c, x+width/2, 30, label, 12, TEAL if on else MUTED, True, "center")
+            self.buttons.append((x,14,x+width,46,action))
         self.box(c, 15, 58, w-15, 99, "#E3E9F0", 10)
         todo_width = min(114, (w-36)*0.25) if self.todos else 0
         step = (w-36-todo_width)/4

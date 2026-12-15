@@ -1,0 +1,10 @@
+{
+  "name": "아기 양",
+  "states": {
+    "idle": {"frames": ["idle_0.png", "idle_0.png", "idle_1.png", "idle_1.png", "idle_0.png", "idle_0.png", "idle_1.png", "idle_2.png"], "ms": 420},
+    "sleep": {"frames": ["idle_2.png"], "ms": 1000},
+    "walk": {"frames": ["walk_0.png", "walk_1.png", "walk_2.png", "walk_3.png", "walk_4.png", "walk_5.png", "walk_6.png", "walk_7.png"], "ms": 110, "speed": 1.4},
+    "alert": {"frames": ["alert_0.png", "alert_1.png"], "ms": 260},
+    "done": {"frames": ["done_0.png", "done_1.png", "done_2.png"], "ms": 280}
+  }
+}

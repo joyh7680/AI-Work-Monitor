@@ -6,7 +6,7 @@ import tkinter as tk
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from monitor import HiddenTasks, PinnedTasks, Settings, Task
 
@@ -22,7 +22,7 @@ class FinishedMenuTest(unittest.TestCase):
             previous = Task("previous", state="done")
             path.write_text(json.dumps([previous.fingerprint]))
             folder = Path(folder)
-            (folder / "settings.json").write_text(json.dumps({"notify": False}))
+            (folder / "settings.json").write_text(json.dumps({"pet": False, "notify": False}))
             with patch.dict(dashboard["Dashboard"].__init__.__globals__, {
                     "HiddenTasks": lambda: HiddenTasks(path), "Settings": lambda: Settings(folder / "settings.json"),
                     "APP_DATA": folder, "PID_FILE": folder / "pid", "SHOW_REQUEST": folder / "show",
@@ -64,6 +64,117 @@ class FinishedMenuTest(unittest.TestCase):
                 self.assertEqual(len(app.finished), 44)
                 app.undo()
                 self.assertFalse(app.hidden.entries)
+
+
+class HideWindowTest(unittest.TestCase):
+    def make(self, settings=None):
+        self.dashboard = dashboard = runpy.run_path(str(Path(__file__).with_name("dashboard.pyw")))
+        root = tk.Tk()
+        root.withdraw()
+        self.addCleanup(root.destroy)
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        folder = Path(temp.name)
+        (folder / "settings.json").write_text(json.dumps(settings or {"pet": False, "notify": False}))
+        with patch("threading.Thread.start"), patch.dict(dashboard["Dashboard"].__init__.__globals__, {
+                "HiddenTasks": lambda: HiddenTasks(folder / "hidden.json"),
+                "Settings": lambda: Settings(folder / "settings.json"), "MENU": False,
+                "APP_DATA": folder, "PID_FILE": folder / "pid", "SHOW_REQUEST": folder / "show",
+                "STATE_FILE": folder / "state.json"}):
+            app = dashboard["Dashboard"](root)
+        self.globals = dashboard["Dashboard"].__init__.__globals__
+        app.loading = False
+        app.root = MagicMock()
+        app.root.state.return_value = "normal"
+        return app
+
+    def button(self, app, label):
+        app.render()
+        return next(b for b in app.buttons if b[4] == label)
+
+    def test_header_buttons_do_not_overlap(self):
+        app = self.make()
+        for width in (380, 464, 900):
+            for small in (False, True):
+                app.width, app.small = width, small
+                app.render()
+                header = sorted(b[:4] for b in app.buttons if b[1] == 14 and b[4] != "settings")
+                self.assertEqual(len(header), 3)
+                self.assertGreaterEqual(header[0][0], 143 + 45 + 4)  # Right of the widest status text.
+                for left, right in zip(header, header[1:]):
+                    self.assertLess(left[2], right[0])
+                self.assertLessEqual(header[-1][2], width - 15)
+        self.assertEqual([b[4] for b in sorted(app.buttons) if b[1] == 14 and b[4] != "settings"],
+                         [app.hide_window, app.toggle_pin, app.toggle_size])
+
+    def test_hide_and_bring_back(self):
+        app = self.make()
+        app.pet = MagicMock()
+        app.pet.reachable.return_value = True
+        with patch.object(self.globals["macwindow"], "activate") as activate, \
+                patch.object(self.globals["macwindow"], "float_window") as float_window, \
+                patch.dict(self.globals, {"messagebox": MagicMock()}):
+            app.hide_window()
+            app.root.withdraw.assert_called_once()
+            self.assertTrue(app.window_hidden)
+            app.root.state.return_value = "withdrawn"
+            app.tick()
+            app.root.deiconify.assert_not_called()  # The pet can still bring it back.
+            app.pet_command("dashboard", "")
+            app.root.deiconify.assert_called_once()
+            app.root.focus_force.assert_called_once()
+            self.assertFalse(app.window_hidden)
+            if self.globals["MAC"]:
+                activate.assert_called_once_with(self.globals["TITLE"])
+                float_window.assert_called_once_with(self.globals["TITLE"], True)  # Pinned: float again.
+            app.hide_window()
+            app.pet_command("still", "1")
+            self.assertTrue(app.settings["pet_still"])
+            app.bring_front(self.globals["TABS"]["attention"] if app.attention() else None)
+            self.assertEqual(app.root.deiconify.call_count, 2)
+            self.globals["messagebox"].showinfo.assert_not_called()
+
+    def test_pet_click_brings_dashboard_forward(self):
+        app = self.make()
+        made = {}
+
+        def fake_pet(root, on_click, **kwargs):
+            made.update(kwargs, on_click=on_click)
+            return MagicMock()
+        fake = MagicMock(Pet=fake_pet)
+        with patch.dict("sys.modules", {"pet": fake}):
+            app.toggle_pet(True)
+        self.assertIn("still", made["config"])
+        app.hide_window()
+        app.root.state.return_value = "withdrawn"
+        with patch.object(self.globals["macwindow"], "activate"), patch.object(self.globals["macwindow"], "float_window"):
+            made["on_click"]()
+        app.root.deiconify.assert_called_once()
+        app.root.lift.assert_called()
+
+    def test_hide_refused_without_pet_or_menu(self):
+        app = self.make()
+        box = MagicMock()
+        with patch.dict(self.globals, {"messagebox": box}):
+            app.pet = None
+            app.hide_window()
+            app.pet = MagicMock()
+            app.pet.reachable.return_value = False  # The helper failed to build or start.
+            app.hide_window()
+        app.root.withdraw.assert_not_called()
+        self.assertEqual(box.showinfo.call_count, 2)
+        self.assertFalse(app.window_hidden)
+
+    def test_hidden_window_returns_when_helper_dies(self):
+        app = self.make()
+        app.pet = MagicMock()
+        app.pet.reachable.return_value = True
+        app.hide_window()
+        app.pet.reachable.return_value = False
+        with patch.object(self.globals["macwindow"], "activate"), patch.object(self.globals["macwindow"], "float_window"):
+            app.tick()
+        app.root.deiconify.assert_called_once()
+        self.assertFalse(app.window_hidden)
 
 
 class PinTaskTest(unittest.TestCase):
@@ -151,6 +262,14 @@ class PinTaskTest(unittest.TestCase):
         app.small = True
         app.render()
         self.assertFalse(app.listing.place_info())
+
+    def test_menu_bar_lists_pinned_first(self):
+        app = self.make()
+        app.toggle_task_pin("c")
+        app.pet = MagicMock()
+        with patch.dict(self.globals, {"MENU": True}):
+            app.announce(app.tasks)
+        self.assertEqual([row["key"] for row in app.pet.tasks.call_args[0][1]], ["c", "b"])
 
     def test_export_marks_pinned(self):
         app = self.make()

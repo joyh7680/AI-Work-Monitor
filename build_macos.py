@@ -25,8 +25,8 @@ INFO = {
     # Other apps open the dashboard with aiworkmonitor://show?tab=attention.
     "CFBundleURLTypes": [{"CFBundleURLName": "AI Work Monitor", "CFBundleURLSchemes": ["aiworkmonitor"]}],
 }
-SOURCES = ("dashboard.pyw", "monitor.py", "claude_hooks.py", "monitor_hook.py", "opener.py", "sources.py",
-           "macwindow.py")
+SOURCES = ("dashboard.pyw", "monitor.py", "claude_hooks.py", "monitor_hook.py", "opener.py", "pet.py",
+           "pet_mac.swift", "sources.py", "macwindow.py")
 
 
 def uint(value):
@@ -83,6 +83,9 @@ def build(destination):
         add(f"{APP}/Resources/Monitor.icns", app_icon())
         for name in SOURCES + ("LICENSE",):
             add(f"{APP}/Resources/{name}", source(name))
+        for path in sorted((ROOT / "pets").rglob("*")):
+            if path.is_file() and path.suffix in (".png", ".json", ".txt", ".md"):
+                add(f"{APP}/Resources/{path.relative_to(ROOT).as_posix()}", path.read_bytes())
         add("사용 안내.txt", source("macos/사용 안내.txt"))
 
 

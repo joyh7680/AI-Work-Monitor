@@ -1,7 +1,7 @@
 """Add or remove the AI Work Monitor hook in Claude Code's user settings.
 
 Only entries whose command runs monitor_hook.py are touched. Other hooks, such as
-those of Orca, stay exactly as they are.
+those of Orca or a desktop pet, stay exactly as they are.
 """
 import json
 import os

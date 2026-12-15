@@ -3,9 +3,13 @@ import base64
 import io
 import json
 import os
+import queue
 import runpy
+import struct
 import sys
 import tempfile
+import threading
+import tkinter as tk
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,10 +18,28 @@ from unittest.mock import MagicMock, patch
 import claude_hooks
 import monitor_hook
 import opener
-from monitor import HiddenTasks, Settings, Task
+import pet
+from monitor import HiddenTasks, PinnedTasks, Settings, Task
 
 KEY = "00000000-0000-0000-0000-000000000002"
 ROOT = Path(__file__).resolve().parent
+
+
+def gif(frames, width, height):
+    """A GIF with one frame per list of palette indexes. Each pixel follows a clear code,
+    so every LZW code stays 3 bits wide and no compressor is needed."""
+    palette = bytes([255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255])
+    data = b"GIF89a" + struct.pack("<HHBBB", width, height, 0xF1, 0, 0) + palette
+    for pixels in frames:
+        bits, count = 0, 0
+        for code in [c for p in pixels for c in (4, p)] + [5]:
+            bits |= code << count
+            count += 3
+        stream = bits.to_bytes((count + 7) // 8, "little")
+        data += b"\x21\xf9\x04\x00" + struct.pack("<H", 10) + b"\x00\x00"
+        data += b"\x2c" + struct.pack("<HHHHB", 0, 0, width, height, 0) + b"\x02"
+        data += bytes([len(stream)]) + stream + b"\x00"
+    return data + b";"
 
 
 class Base(unittest.TestCase):
@@ -241,27 +263,27 @@ class DashboardWindowsTest(Base):
         with patch("ctypes.windll", SimpleNamespace(user32=user), create=True):
             self.assertTrue(self.ns["hand_over"]("attention"))
             self.assertEqual(request.read_text(), "attention")
-            user.SetForegroundWindow.assert_called_once_with(99)
+            self.assertTrue(self.ns["hand_over"](None))
+            self.assertEqual(request.read_text(), "")  # A plain relaunch also shows a hidden window.
+            self.assertEqual(user.SetForegroundWindow.call_count, 2)
             user.FindWindowW.return_value = 0
             request.unlink()
             self.assertFalse(self.ns["hand_over"]("done"))
         self.assertFalse(request.exists())
 
-    def test_announce_follows_notify_setting(self):
-        sent = []
-        self.patch_globals(notify=lambda title, body: sent.append((title, body)))
+    def test_tray_gets_tasks_and_notify_setting(self):
+        self.patch_globals(MENU=True)
         Dashboard = self.ns["Dashboard"]
         app = Dashboard.__new__(Dashboard)
         app.hidden, app.settings = HiddenTasks(self.dir / "hidden.json"), Settings(self.dir / "settings.json")
-        now = __import__("time").time()
-        app.seen = {"claude:" + KEY: "active"}
-        app.announce([Task("claude:" + KEY, state="waiting", project="app", title="t", start=now, last=now)])
-        self.assertEqual(sent, [("app", "승인이나 답변을 기다리고 있습니다")])
         app.settings.values["notify"] = False
-        app.seen = {"claude:" + KEY: "active"}
-        app.announce([Task("claude:" + KEY, state="waiting", project="app", title="t", start=now, last=now)])
-        self.assertEqual(len(sent), 1)
-        self.assertEqual(app.seen, {"claude:" + KEY: "waiting"})
+        app.seen, app.pet = None, MagicMock()
+        app.pins = PinnedTasks(self.dir / "pinned.json")
+        now = __import__("time").time()
+        app.announce([Task("claude:" + KEY, state="active", project="app", title="펫 만들기", start=now, last=now)])
+        summary, items = app.pet.tasks.call_args.args
+        self.assertEqual(items, [{"key": "claude:" + KEY, "title": "app", "state": "진행 중"}])
+        app.pet.mood.assert_called_with("busy")
 
 
 class HookCommandTest(Base):
@@ -274,6 +296,146 @@ class HookCommandTest(Base):
         self.assertTrue(claude_hooks.command("C:\\h.py", r"C:\Py\python.exe", windows=True).startswith('"C:/Py/python.exe"'))
         self.assertEqual(claude_hooks.command("/a b/h.py", "/usr/bin/python3", windows=False),
                          '"/usr/bin/python3" -I -B "/a b/h.py"')
+
+
+class SkinTest(Base):
+    @classmethod
+    def setUpClass(cls):
+        cls.root = tk.Tk()
+        cls.root.withdraw()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.root.destroy()
+
+    def test_gif_frames_mirror_and_scale(self):
+        skin = self.dir / "skin"
+        skin.mkdir()
+        (skin / "idle.gif").write_bytes(gif([[0, 1], [1, 0]], 2, 1))
+        (skin / "skin.json").write_text(json.dumps({"name": "점박이", "height": 4}))  # Raised to 16, the least.
+        spec, states = pet.load(self.root, skin)
+        self.assertEqual(spec["name"], "점박이")
+        frames = states["idle"]["right"]
+        self.assertEqual(len(frames), 2)
+        self.assertEqual((frames[0].width(), frames[0].height()), (32, 16))
+        self.assertEqual(frames[0].get(0, 0)[:3], (255, 0, 0))
+        self.assertEqual(frames[1].get(0, 0)[:3], (0, 255, 0))
+        self.assertEqual(states["idle"]["left"][0].get(0, 0)[:3], (0, 255, 0))  # Mirrored.
+        self.assertEqual(states["idle"]["left"][0].get(31, 0)[:3], (255, 0, 0))
+
+    def test_png_poses_and_sizes(self):
+        skin = self.dir / "skin"
+        skin.mkdir()
+        picture = tk.PhotoImage(master=self.root, width=40, height=20)
+        picture.put("#123456", to=(0, 0, 40, 20))
+        for name in ("idle", "Working"):
+            picture.write(str(skin / f"{name}.png"), format="png")
+        (skin / "skin.json").write_text(json.dumps({"height": 20}))
+        _, states = pet.load(self.root, skin, 1.5)
+        self.assertEqual(set(states), {"idle", "walk"})
+        self.assertEqual(states["walk"]["speed"], 1.4)
+        self.assertEqual((states["idle"]["right"][0].width(), states["idle"]["right"][0].height()), (60, 30))
+        (skin / "idle.png").unlink()
+        with self.assertRaises(KeyError):
+            pet.load(self.root, skin)
+
+    def test_built_in_pet_scales(self):
+        _, states = pet.load(self.root, pet.PETS / "lamb", 0.75)
+        self.assertEqual(states["idle"]["right"][0].height(), 108)
+
+    def test_window_grows_with_size(self):
+        tkpet = pet.TkPet.__new__(pet.TkPet)
+        tkpet.root, tkpet.screen, tkpet.x = self.root, 1920, 5000
+        tkpet.canvas = tk.Canvas(self.root)
+        tkpet.look(pet.PETS / "lamb", 1.0)
+        small = (tkpet.W, tkpet.H)
+        tkpet.look(pet.PETS / "lamb", 1.5)
+        self.assertEqual(small, (260, 234))
+        self.assertEqual((tkpet.W, tkpet.H), (285, 306))
+        self.assertEqual(tkpet.x, 1920 - 285)  # Still on the screen.
+
+
+class WinTrayTest(Base):
+    def make(self, cls, **fields):
+        helper = cls.__new__(cls)
+        helper.proc, helper.closed, helper.pending = None, False, {}
+        helper.lock, helper.clicks = threading.Lock(), queue.Queue()
+        helper.root = SimpleNamespace(after=lambda ms, fn: None)
+        helper.__dict__.update(fields)
+        return helper
+
+    def test_launch_and_messages(self):
+        commands = []
+        tray = self.make(pet.WinTray, folder=Path("C:/pets/lamb"), on_command=lambda w, a: commands.append((w, a)))
+        args = tray.command()
+        self.assertEqual(args[:2], ["powershell.exe", "-NoProfile"])
+        self.assertEqual(args[args.index("-File") + 1:args.index("-File") + 3], [str(pet.TRAY_SCRIPT), str(Path("C:/pets/lamb"))])
+        tray.pending["config"] = {"config": {"size": 1.0, "bubbles": True, "visible": True}}
+        tray.config(visible=False)
+        tray.tasks("진행 중 1", [{"key": "k", "title": "t", "state": "진행 중"}])
+        self.assertEqual(list(tray.pending), ["config", "visible", "tasks"])  # Sent in this order once running.
+        self.assertEqual(tray.pending["visible"], {"config": {"visible": False}})
+        for word, argument in (("dashboard", ""), ("open", "claude:x"), ("pet", "C:/My Pets/cat")):
+            tray.clicks.put((word, argument))
+        tray.poll()
+        self.assertEqual(commands, [("dashboard", ""), ("open", "claude:x"), ("pet", "C:/My Pets/cat")])
+
+    def test_script_is_utf8_with_bom_and_speaks_the_protocol(self):
+        data = pet.TRAY_SCRIPT.read_bytes()
+        self.assertTrue(data.startswith(b"\xef\xbb\xbf"))  # Windows PowerShell 5.1 needs it for Korean.
+        text = data.decode("utf-8-sig")
+        for word in ("emit:dashboard", "emit:settings", "emit:quit", "'emit:open '", "'size '", "'pet '",
+                     "'bubbles '", "'visible '", "'still '", "'제자리에 있기' 'still'", "$config.still", "ReadLineAsync", "NotifyIcon", "ContextMenuStrip"):
+            self.assertIn(word, text)
+
+    def test_win_pet_applies_tray_choices(self):
+        made = []
+
+        class FakeTk:
+            def __init__(self, root, on_click, name, size, bubbles, still=False):
+                self.folder, self.size, self.bubbles, self.still, self.shown = Path(name), size, bubbles, still, None
+                self.looks = []
+                made.append(self)
+
+            def show(self, on):
+                self.shown = on
+
+            def look(self, folder, size):
+                if folder.name == "broken":
+                    raise KeyError("idle")
+                self.looks.append((folder, size))
+                self.folder = folder
+
+        forwarded = []
+        skin = self.dir / "cat"
+        skin.mkdir()
+        (skin / "idle.png").write_bytes(b"")
+        broken = self.dir / "broken"
+        broken.mkdir()
+        (broken / "pet.json").write_text("{}")
+        with patch.object(pet, "TkPet", FakeTk), patch.object(pet, "WinTray") as tray:
+            winpet = pet.WinPet(None, lambda: None, None, lambda w, a: forwarded.append((w, a)),
+                                {"size": 1.25, "bubbles": False, "still": True, "visible": False})
+            self.assertFalse(made)  # Hidden pets are not loaded.
+            tray.return_value.config.assert_called_with(visible=False)
+            winpet.show(True)
+            self.assertEqual((made[0].size, made[0].bubbles, made[0].still, made[0].shown), (1.25, False, True, True))
+            winpet.command("still", "0")
+            self.assertFalse(made[0].still)
+            self.assertFalse(winpet.still)
+            winpet.command("size", "1.5")
+            winpet.command("size", "2")
+            winpet.command("bubbles", "1")
+            winpet.command("pet", str(skin))
+            winpet.command("pet", str(broken))
+            winpet.command("pet", "relative")
+            winpet.command("open", "claude:x")
+            winpet.tasks("s", [])
+        self.assertEqual(made[0].looks, [(pet.PETS / "lamb", 1.5), (skin, 1.5)])
+        self.assertTrue(made[0].bubbles)
+        self.assertEqual(winpet.folder, skin)
+        self.assertEqual(forwarded, [("still", "0"), ("size", "1.5"), ("bubbles", "1"), ("pet", str(skin)), ("open", "claude:x")])
+        tray.return_value.tasks.assert_called_once_with("s", [])
 
 
 if __name__ == "__main__":

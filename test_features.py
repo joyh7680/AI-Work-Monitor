@@ -85,19 +85,85 @@ class RunningTest(Base):
 class SettingsTest(Base):
     def test_defaults_and_validation(self):
         path = self.dir / "settings.json"
-        path.write_text(json.dumps({"stale_minutes": 7, "notify": "yes", "export_titles": True}))
+        path.write_text(json.dumps({"stale_minutes": 7, "notify": "yes", "pet": False}))
         settings = Settings(path)
-        self.assertEqual((settings["stale_minutes"], settings["notify"], settings["export_titles"]), (5, True, True))
+        self.assertEqual((settings["stale_minutes"], settings["notify"], settings["pet"]), (5, True, False))
         settings.set("stale_minutes", 0)
         self.assertEqual(Settings(path).stale, 0)
 
-    def test_old_pet_settings_are_ignored(self):
+    def test_pet_size_and_bubbles(self):
         path = self.dir / "settings.json"
-        path.write_text(json.dumps({"pet": False, "pet_size": 1.25, "pet_bubbles": False, "pet_path": "/x", "notify": False}))
+        path.write_text(json.dumps({"pet_size": 3, "pet_bubbles": False}))
         settings = Settings(path)
-        self.assertEqual(settings.values, {**Settings.DEFAULTS, "notify": False})
-        settings.set("stale_minutes", 10)
-        self.assertNotIn("pet", json.loads(path.read_text()))
+        self.assertEqual((settings["pet_size"], settings["pet_bubbles"]), (1.0, False))
+        settings.set("pet_size", 1.25)
+        self.assertEqual(Settings(path)["pet_size"], 1.25)
+
+
+    def test_pet_still(self):
+        path = self.dir / "settings.json"
+        self.assertFalse(Settings(path)["pet_still"])
+        path.write_text(json.dumps({"pet_still": "yes"}))
+        self.assertFalse(Settings(path)["pet_still"])
+        path.write_text(json.dumps({"pet_still": True}))
+        settings = Settings(path)
+        self.assertTrue(settings["pet_still"])
+        settings.set("pet_still", False)
+        self.assertFalse(Settings(path)["pet_still"])
+
+
+class PetFolderTest(Base):
+    def test_skin_and_pet_folders(self):
+        import pet
+        skin = self.dir / "skin"
+        skin.mkdir()
+        (skin / "idle.gif").write_bytes(b"GIF89a")
+        self.assertTrue(pet.is_pet(skin))
+        self.assertFalse(pet.is_pet(skin, skin=False))
+        self.assertEqual(pet.folder_for(str(skin), skin=True), skin)
+        self.assertEqual(pet.folder_for(str(skin)).parent, pet.PETS)  # Tk pets need pet.json
+        self.assertEqual(pet.folder_for(str(self.dir / "missing"), skin=True).parent, pet.PETS)
+
+
+class MacPetTest(Base):
+    def test_commands_and_pending_messages(self):
+        import queue
+        import pet
+        mac = pet.MacPet.__new__(pet.MacPet)
+        mac.proc, mac.closed, mac.pending = None, False, {}
+        mac.lock, mac.clicks = __import__("threading").Lock(), queue.Queue()
+        clicks, commands = [], []
+        mac.on_click, mac.on_command = lambda: clicks.append(1), lambda w, a: commands.append((w, a))
+        mac.root = type("Root", (), {"after": lambda self, ms, fn: None})()
+        mac.mood("busy")
+        mac.mood("alert")
+        mac.show(False)
+        self.assertEqual(mac.pending["mood"], {"mood": "alert"})
+        self.assertEqual(mac.pending["visible"], {"config": {"visible": False}})
+        for line in ("click", "open claude:abc", "size 1.25"):
+            word, _, argument = line.partition(" ")
+            mac.clicks.put((word, argument))
+        mac.poll()
+        self.assertEqual(clicks, [1])
+        self.assertEqual(commands, [("open", "claude:abc"), ("size", "1.25")])
+        self.assertFalse(mac.reachable())  # No helper running: the dashboard must not hide.
+
+    def test_initial_config_includes_still(self):
+        import pet
+        root = type("Root", (), {"after": lambda self, ms, fn: None})()
+        with patch.object(pet.MacPet, "command", lambda self: None):
+            mac = pet.MacPet(root, lambda: None, config={"size": 1.0, "bubbles": True, "still": True, "visible": True})
+        self.assertTrue(mac.pending["config"]["config"]["still"])
+        mac.proc = type("Proc", (), {"poll": lambda self: None})()
+        self.assertTrue(mac.reachable())
+        mac.proc = type("Proc", (), {"poll": lambda self: 1})()
+        self.assertFalse(mac.reachable())
+
+    def test_helper_still_word_in_swift(self):
+        import pet
+        source = pet.HELPER_SOURCE.read_text(encoding="utf-8")
+        for word in ('"제자리에 있기"', 'emit("still', 'config["still"]', '"still": false'):
+            self.assertIn(word, source)
 
 
 class HookScriptTest(Base):

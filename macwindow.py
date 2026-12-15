@@ -71,6 +71,29 @@ def float_window(title, on):
     return found
 
 
+def activate(title):
+    """Make the app active and its window with this title the key window, in front.
+
+    Tk's focus_force does not activate an accessory app (the pinned dashboard has
+    no Dock icon), so this asks AppKit directly. Returns True when the window was found.
+    """
+    objc = _runtime()
+    if not objc:
+        return False
+    app = _app(objc)
+    _send(objc, app, b"activateIgnoringOtherApps:", True, argtypes=(ctypes.c_bool,))
+    windows = _send(objc, app, b"windows")
+    found = False
+    for index in range(_send(objc, windows, b"count", restype=ctypes.c_ulong)):
+        window = _send(objc, windows, b"objectAtIndex:", index, argtypes=(ctypes.c_ulong,))
+        name = _send(objc, window, b"title")
+        text = _send(objc, name, b"UTF8String", restype=ctypes.c_char_p) if name else None
+        if (text or b"").decode("utf-8", "replace") == title:
+            _send(objc, window, b"makeKeyAndOrderFront:", None, argtypes=(ctypes.c_void_p,))
+            found = True
+    return found
+
+
 def float_over_full_screen(root, on, done=None):
     """Pin (on) or unpin a Tk window above full-screen apps; the Dock icon hides while pinned."""
     if sys.platform != "darwin":

@@ -31,7 +31,8 @@ class MacTest(unittest.TestCase):
             self.assertEqual(icon[:4], b"icns")
             self.assertEqual(int.from_bytes(icon[4:8], "big"), len(icon))
             self.assertIn("⌘Z", archive.read("사용 안내.txt").decode())
-            self.assertEqual(len(archive.namelist()), 5 + len(build_macos.SOURCES))
+            pets = [n for n in archive.namelist() if n.startswith(f"{base}/Resources/pets/")]
+            self.assertEqual(len(archive.namelist()), 5 + len(build_macos.SOURCES) + len(pets))
             self.assertEqual(archive.read(f"{base}/Resources/LICENSE").decode(),
                              (ROOT / "LICENSE").read_text(encoding="utf8"))
             self.assertEqual(info["CFBundleURLTypes"][0]["CFBundleURLSchemes"], ["aiworkmonitor"])
