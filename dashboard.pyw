@@ -14,6 +14,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import claude_hooks
+import macwindow
 import opener
 from monitor import APP_DATA, STALE_CHOICES, HiddenTasks, Monitor, Settings, THREAD
 from sources import LABELS as SOURCES, Sources
@@ -187,6 +188,11 @@ class Dashboard:
         root.title(TITLE)
         root.configure(bg=BG)
         root.attributes("-topmost", True)
+        if MAC:
+            # Start pinned above full-screen apps too: the policy must change before
+            # the window first appears, and the Space behaviour once it exists.
+            macwindow.set_accessory(True)
+            root.after(300, lambda: macwindow.float_window(TITLE, self.pinned))
         root.minsize(self.px(380), self.px(310))
         width = self.px(self.width)
         height = min(self.px(self.height), root.winfo_screenheight() - self.px(150))
@@ -423,6 +429,9 @@ class Dashboard:
     def toggle_pin(self):
         self.pinned = not self.pinned
         self.root.attributes("-topmost", self.pinned)
+        if MAC:
+            # Also float over full-screen apps; the Dock icon hides while pinned.
+            macwindow.float_over_full_screen(self.root, self.pinned)
         self.render()
 
     def toggle_size(self):

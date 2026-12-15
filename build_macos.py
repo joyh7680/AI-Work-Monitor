@@ -25,7 +25,8 @@ INFO = {
     # Other apps open the dashboard with aiworkmonitor://show?tab=attention.
     "CFBundleURLTypes": [{"CFBundleURLName": "AI Work Monitor", "CFBundleURLSchemes": ["aiworkmonitor"]}],
 }
-SOURCES = ("dashboard.pyw", "monitor.py", "claude_hooks.py", "monitor_hook.py", "opener.py", "sources.py")
+SOURCES = ("dashboard.pyw", "monitor.py", "claude_hooks.py", "monitor_hook.py", "opener.py", "sources.py",
+           "macwindow.py")
 
 
 def uint(value):
