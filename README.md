@@ -44,3 +44,13 @@ Codex 항목을 클릭하면 앱에서 해당 대화를 엽니다. Claude Code �
 - 삭제 상태는 작업 식별자의 해시값으로만 저장합니다. Windows에서는 `%LOCALAPPDATA%\AIWorkMonitor\hidden.json`, Mac에서는 `~/Library/Application Support/AIWorkMonitor/hidden.json`에 저장됩니다.
 
 현황판은 대화 내용을 별도 파일에 복사하거나 서버로 보내지 않습니다. 전체 창에는 프로젝트명과 대화 제목, 진행 안내가 표시되므로 화면을 공유할 때는 작게 보기를 이용하세요. 각 앱의 기록 형식이 변경되면 상태 표시가 부정확할 수 있습니다.
+
+## 기여 방법
+
+[이슈](https://github.com/joyh7680/AI-Work-Monitor/issues)에 오류를 보고할 때는 운영체제와 Python 버전, 오류를 재현하는 방법을 알려 주세요. 실제 대화 기록이나 할 일 목록은 첨부하지 마세요. 화면을 캡처할 때는 프로젝트명과 대화 내용을 가려 주세요.
+
+코드를 수정했다면 저장소 폴더에서 `python -m unittest discover -v`로 테스트를 실행하고, 변경 사항과 테스트 결과를 풀 리퀘스트에 적어 주세요.
+
+## 라이선스
+
+AI Work Monitor는 [MIT 라이선스](LICENSE)로 배포합니다. 상업적 이용과 수정, 재배포가 가능합니다. 소프트웨어의 사본이나 상당 부분을 배포할 때는 저작권 표시와 라이선스 고지를 함께 제공해 주세요.

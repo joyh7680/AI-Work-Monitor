@@ -31,7 +31,9 @@ class MacTest(unittest.TestCase):
             self.assertEqual(icon[:4], b"icns")
             self.assertEqual(int.from_bytes(icon[4:8], "big"), len(icon))
             self.assertIn("⌘Z", archive.read("사용 안내.txt").decode())
-            self.assertEqual(len(archive.namelist()), 6)
+            self.assertEqual(len(archive.namelist()), 7)
+            self.assertEqual(archive.read(f"{base}/Resources/LICENSE").decode(),
+                             (ROOT / "LICENSE").read_text(encoding="utf8"))
             for name in ("dashboard.pyw", "monitor.py"):
                 source = archive.read(f"{base}/Resources/{name}")
                 self.assertEqual(source.decode(), (ROOT / name).read_text(encoding="utf8"))

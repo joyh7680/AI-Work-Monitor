@@ -77,7 +77,7 @@ def build(destination):
         add(f"{APP}/Info.plist", plistlib.dumps(INFO))
         add(f"{APP}/MacOS/{EXECUTABLE}", source("macos/AIWorkMonitor"), 0o755)
         add(f"{APP}/Resources/Monitor.icns", app_icon())
-        for name in ("dashboard.pyw", "monitor.py"):
+        for name in ("dashboard.pyw", "monitor.py", "LICENSE"):
             add(f"{APP}/Resources/{name}", source(name))
         add("사용 안내.txt", source("macos/사용 안내.txt"))
 
