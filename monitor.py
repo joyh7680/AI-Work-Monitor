@@ -317,7 +317,7 @@ class HiddenTasks:
 class Settings:
     """User choices that change how tasks are judged and shown."""
     DEFAULTS = {"stale_minutes": 5, "notify": True, "export_titles": False, "pet": True,
-                "pet_size": 1.0, "pet_bubbles": True, "pet_path": ""}
+                "pet_size": 1.0, "pet_bubbles": True, "pet_still": False, "pet_path": ""}
     PET_SIZES = (0.75, 1.0, 1.25, 1.5)
 
     def __init__(self, path=SETTINGS):
@@ -331,7 +331,7 @@ class Settings:
             minutes = saved.get("stale_minutes")
             if minutes == 0 or minutes in STALE_CHOICES:
                 self.values["stale_minutes"] = minutes
-            for key in ("notify", "export_titles", "pet", "pet_bubbles"):
+            for key in ("notify", "export_titles", "pet", "pet_bubbles", "pet_still"):
                 if isinstance(saved.get(key), bool):
                     self.values[key] = saved[key]
             if isinstance(saved.get("pet_path"), str):

@@ -263,7 +263,9 @@ class DashboardWindowsTest(Base):
         with patch("ctypes.windll", SimpleNamespace(user32=user), create=True):
             self.assertTrue(self.ns["hand_over"]("attention"))
             self.assertEqual(request.read_text(), "attention")
-            user.SetForegroundWindow.assert_called_once_with(99)
+            self.assertTrue(self.ns["hand_over"](None))
+            self.assertEqual(request.read_text(), "")  # A plain relaunch also shows a hidden window.
+            self.assertEqual(user.SetForegroundWindow.call_count, 2)
             user.FindWindowW.return_value = 0
             request.unlink()
             self.assertFalse(self.ns["hand_over"]("done"))
@@ -382,15 +384,15 @@ class WinTrayTest(Base):
         self.assertTrue(data.startswith(b"\xef\xbb\xbf"))  # Windows PowerShell 5.1 needs it for Korean.
         text = data.decode("utf-8-sig")
         for word in ("emit:dashboard", "emit:settings", "emit:quit", "'emit:open '", "'size '", "'pet '",
-                     "'bubbles '", "'visible '", "ReadLineAsync", "NotifyIcon", "ContextMenuStrip"):
+                     "'bubbles '", "'visible '", "'still '", "'제자리에 있기' 'still'", "$config.still", "ReadLineAsync", "NotifyIcon", "ContextMenuStrip"):
             self.assertIn(word, text)
 
     def test_win_pet_applies_tray_choices(self):
         made = []
 
         class FakeTk:
-            def __init__(self, root, on_click, name, size, bubbles):
-                self.folder, self.size, self.bubbles, self.shown = Path(name), size, bubbles, None
+            def __init__(self, root, on_click, name, size, bubbles, still=False):
+                self.folder, self.size, self.bubbles, self.still, self.shown = Path(name), size, bubbles, still, None
                 self.looks = []
                 made.append(self)
 
@@ -412,11 +414,14 @@ class WinTrayTest(Base):
         (broken / "pet.json").write_text("{}")
         with patch.object(pet, "TkPet", FakeTk), patch.object(pet, "WinTray") as tray:
             winpet = pet.WinPet(None, lambda: None, None, lambda w, a: forwarded.append((w, a)),
-                                {"size": 1.25, "bubbles": False, "visible": False})
+                                {"size": 1.25, "bubbles": False, "still": True, "visible": False})
             self.assertFalse(made)  # Hidden pets are not loaded.
             tray.return_value.config.assert_called_with(visible=False)
             winpet.show(True)
-            self.assertEqual((made[0].size, made[0].bubbles, made[0].shown), (1.25, False, True))
+            self.assertEqual((made[0].size, made[0].bubbles, made[0].still, made[0].shown), (1.25, False, True, True))
+            winpet.command("still", "0")
+            self.assertFalse(made[0].still)
+            self.assertFalse(winpet.still)
             winpet.command("size", "1.5")
             winpet.command("size", "2")
             winpet.command("bubbles", "1")
@@ -428,7 +433,7 @@ class WinTrayTest(Base):
         self.assertEqual(made[0].looks, [(pet.PETS / "lamb", 1.5), (skin, 1.5)])
         self.assertTrue(made[0].bubbles)
         self.assertEqual(winpet.folder, skin)
-        self.assertEqual(forwarded, [("size", "1.5"), ("bubbles", "1"), ("pet", str(skin)), ("open", "claude:x")])
+        self.assertEqual(forwarded, [("still", "0"), ("size", "1.5"), ("bubbles", "1"), ("pet", str(skin)), ("open", "claude:x")])
         tray.return_value.tasks.assert_called_once_with("s", [])
 
 

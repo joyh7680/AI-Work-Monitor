@@ -100,6 +100,18 @@ class SettingsTest(Base):
         self.assertEqual(Settings(path)["pet_size"], 1.25)
 
 
+    def test_pet_still(self):
+        path = self.dir / "settings.json"
+        self.assertFalse(Settings(path)["pet_still"])
+        path.write_text(json.dumps({"pet_still": "yes"}))
+        self.assertFalse(Settings(path)["pet_still"])
+        path.write_text(json.dumps({"pet_still": True}))
+        settings = Settings(path)
+        self.assertTrue(settings["pet_still"])
+        settings.set("pet_still", False)
+        self.assertFalse(Settings(path)["pet_still"])
+
+
 class PetFolderTest(Base):
     def test_skin_and_pet_folders(self):
         import pet
@@ -134,6 +146,24 @@ class MacPetTest(Base):
         mac.poll()
         self.assertEqual(clicks, [1])
         self.assertEqual(commands, [("open", "claude:abc"), ("size", "1.25")])
+        self.assertFalse(mac.reachable())  # No helper running: the dashboard must not hide.
+
+    def test_initial_config_includes_still(self):
+        import pet
+        root = type("Root", (), {"after": lambda self, ms, fn: None})()
+        with patch.object(pet.MacPet, "command", lambda self: None):
+            mac = pet.MacPet(root, lambda: None, config={"size": 1.0, "bubbles": True, "still": True, "visible": True})
+        self.assertTrue(mac.pending["config"]["config"]["still"])
+        mac.proc = type("Proc", (), {"poll": lambda self: None})()
+        self.assertTrue(mac.reachable())
+        mac.proc = type("Proc", (), {"poll": lambda self: 1})()
+        self.assertFalse(mac.reachable())
+
+    def test_helper_still_word_in_swift(self):
+        import pet
+        source = pet.HELPER_SOURCE.read_text(encoding="utf-8")
+        for word in ('"제자리에 있기"', 'emit("still', 'config["still"]', '"still": false'):
+            self.assertIn(word, source)
 
 
 class HookScriptTest(Base):

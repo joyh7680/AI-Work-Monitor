@@ -7,10 +7,10 @@
 # the Korean menu.
 # Usage: tray_win.ps1 <chosen pet folder> <skins folder> [more folders to list pets from...]
 # stdin, one JSON object per line (other messages are ignored):
-#   {"config": {"size": 1.0, "bubbles": true, "visible": true}}
+#   {"config": {"size": 1.0, "bubbles": true, "visible": true, "still": false}}
 #   {"tasks": {"summary": "...", "items": [{"key": "...", "title": "...", "state": "..."}]}}
 # stdout, one word per line, for the dashboard: dashboard, settings, quit,
-#   open <task key>, size <scale>, bubbles 0|1, visible 0|1, pet <folder>.
+#   open <task key>, size <scale>, bubbles 0|1, visible 0|1, still 0|1, pet <folder>.
 # A left click on the icon opens the dashboard; the script ends when its input closes.
 
 Add-Type -AssemblyName System.Windows.Forms
@@ -30,6 +30,7 @@ $script:roots = @($args | Select-Object -Skip 2) + @($script:skins)
 $script:SIZES = @(@('작게', 0.75), @('보통', 1.0), @('크게', 1.25), @('아주 크게', 1.5))
 $script:scale = 1.0
 $script:bubbles = $true
+$script:still = $false
 $script:visible = $true
 $script:summary = ''
 $script:tasks = @()
@@ -121,7 +122,7 @@ function Test-SameFolder([string]$a, [string]$b) {
 }
 
 # Each item carries its action in Tag ("emit:<word>", "size:<scale>", "pet:<folder>",
-# "skins", "bubbles" or "visible"), because a script block made inside a loop does not
+# "skins", "bubbles", "still" or "visible"), because a script block made inside a loop does not
 # keep the loop's variables.
 function Add-Item($items, [string]$text, [string]$action, [bool]$checked = $false) {
     $item = New-Object System.Windows.Forms.ToolStripMenuItem $text
@@ -152,6 +153,10 @@ function Invoke-Choice([string]$action) {
         'bubbles' {
             $script:bubbles = -not $script:bubbles
             Send-Word ('bubbles ' + [int]$script:bubbles)
+        }
+        'still' {
+            $script:still = -not $script:still
+            Send-Word ('still ' + [int]$script:still)
         }
         'visible' {
             $script:visible = -not $script:visible
@@ -191,6 +196,7 @@ function Update-Menu {
     }
     [void]$items.Add($sizes)
     Add-Item $items '말풍선 보이기' 'bubbles' $script:bubbles
+    Add-Item $items '제자리에 있기' 'still' $script:still
     Add-Item $items $(if ($script:visible) { '펫 숨기기' } else { '펫 보이기' }) 'visible'
     Add-Item $items '설정…' 'emit:settings'
     [void]$items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
@@ -211,6 +217,7 @@ function Read-Message([string]$line) {
             if (@($script:SIZES | Where-Object { [Math]::Abs($_[1] - $size) -lt 0.01 }).Count) { $script:scale = $size }
         }
         if ($null -ne $config.bubbles) { $script:bubbles = [bool]$config.bubbles }
+        if ($null -ne $config.still) { $script:still = [bool]$config.still }
         if ($null -ne $config.visible) { $script:visible = [bool]$config.visible }
     }
     $list = $message.tasks

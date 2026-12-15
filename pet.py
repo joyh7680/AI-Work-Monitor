@@ -142,14 +142,14 @@ def Pet(root, on_click, name=None, on_command=None, config=None):
     On macOS the pet also puts an icon in the menu bar, and on Windows in the
     notification area. Their choices come back through on_command(word, argument):
     dashboard, settings, quit, open <task key>, size <scale>, bubbles 0|1, visible 0|1,
-    pet <folder>.
+    still 0|1, pet <folder>.
     """
     if MAC:
         return MacPet(root, on_click, name, on_command, config)
     if WINDOWS:
         return WinPet(root, on_click, name, on_command, config)
     config = config or {}
-    return TkPet(root, on_click, name, config.get("size", 1.0), config.get("bubbles", True))
+    return TkPet(root, on_click, name, config.get("size", 1.0), config.get("bubbles", True), config.get("still", False))
 
 
 def mac_helper():
@@ -230,6 +230,10 @@ class Helper:
                 self.on_command(word, argument)
         self.job = self.root.after(100, self.poll)
 
+    def running(self):
+        """Whether the helper program is up, so its menu can bring the dashboard back."""
+        return bool(self.proc and self.proc.poll() is None)
+
     def write(self, message):
         try:
             self.proc.stdin.write(json.dumps(message, ensure_ascii=False) + "\n")
@@ -287,6 +291,10 @@ class MacPet(Helper):
     def show(self, on):
         self.send("visible", {"config": {"visible": bool(on)}})
 
+    def reachable(self):
+        """Whether the user can open a hidden dashboard again: the pet and the menu bar icon live in the helper."""
+        return self.running()
+
 
 class WinTray(Helper):
     """The notification area icon on Windows: tray_win.ps1, which speaks the AppKit helper's
@@ -318,6 +326,7 @@ class WinPet:
         self.root, self.on_click, self.on_command = root, on_click, on_command
         self.folder = folder_for(name, skin=True)
         self.size, self.bubbles = config.get("size", 1.0), config.get("bubbles", True)
+        self.still = config.get("still", False)
         self.pet = None
         self.tray = WinTray(root, self.command, self.folder, config)
         self.show(config.get("visible", True))
@@ -325,7 +334,7 @@ class WinPet:
     def show(self, on):
         if on and not self.pet:
             try:
-                self.pet = TkPet(self.root, self.on_click, str(self.folder), self.size, self.bubbles)
+                self.pet = TkPet(self.root, self.on_click, str(self.folder), self.size, self.bubbles, self.still)
             except (IndexError, OSError, ValueError, KeyError, TypeError, tk.TclError):
                 self.pet = None  # Unreadable pictures: the tray and dashboard still work.
         if self.pet:
@@ -347,6 +356,10 @@ class WinPet:
             self.bubbles = argument == "1"
             if self.pet:
                 self.pet.bubbles = self.bubbles
+        elif word == "still":
+            self.still = argument == "1"
+            if self.pet:
+                self.pet.still = self.still
         elif word == "pet":
             folder = Path(argument)
             if not folder.is_absolute() or not is_pet(folder):
@@ -363,6 +376,10 @@ class WinPet:
         except (IndexError, OSError, ValueError, KeyError, TypeError, tk.TclError):
             return False
         return True
+
+    def reachable(self):
+        """Whether the user can open a hidden dashboard again, from the tray icon or the pet."""
+        return self.tray.running() or bool(self.pet and self.pet.visible)
 
     def mood(self, state):
         if self.pet:
@@ -382,9 +399,10 @@ class WinPet:
 
 
 class TkPet:
-    def __init__(self, root, on_click, name=None, size=1.0, bubbles=True):
+    def __init__(self, root, on_click, name=None, size=1.0, bubbles=True, still=False):
         self.root, self.on_click = root, on_click
         self.folder, self.size, self.bubbles, self.visible = folder_for(name, skin=True), size, bubbles, True
+        self.still = still  # Stay in place: no wandering, and work without walking while busy.
         self.spec, self.states = load(root, self.folder, size)
         self.top = top = tk.Toplevel(root)
         top.attributes("-topmost", True)
@@ -432,6 +450,9 @@ class TkPet:
         else:
             self.top.withdraw()
 
+    def reachable(self):
+        return self.visible
+
     def destroy(self):
         if self.job:
             self.root.after_cancel(self.job)
@@ -475,7 +496,7 @@ class TkPet:
             return "alert" if "alert" in self.states else "idle"
         if self.press:
             return "idle"
-        if self.mode == "busy" or self.rest <= 0:
+        if self.mode == "busy" or (not self.still and self.rest <= 0):
             return "walk"
         return "sleep" if "sleep" in self.states and self.rest > 1500 else "idle"
 
@@ -485,7 +506,7 @@ class TkPet:
             return
         self.time += TICK
         state = self.current()
-        if state == "walk":
+        if state == "walk" and not self.still:
             speed = self.states["walk"]["speed"] or 1.6
             self.x += self.dir * speed * (1.5 if self.mode == "busy" else 1)
             if self.x <= 0 or self.x >= self.screen - self.W or random.random() < 0.003:
@@ -497,6 +518,8 @@ class TkPet:
                     self.rest = random.randint(6000, 20000)
         elif self.mode == "idle":
             self.rest -= TICK
+            if self.still and self.rest <= 0:
+                self.rest = random.randint(6000, 20000)  # Rest again instead of setting off on a walk.
         self.place()
         self.draw(state)
         self.job = self.root.after(TICK, self.step)

@@ -9,10 +9,14 @@
 // stdin, one JSON object per line:
 //   {"mood": "idle|busy|alert"}
 //   {"say": "text", "alert": false, "done": false}
-//   {"config": {"size": 1.0, "bubbles": true, "visible": true}}
+//   {"config": {"size": 1.0, "bubbles": true, "visible": true, "still": false}}
+//     still: stay in place (no wandering; while busy it works without walking away),
+//     though the user can still drag it somewhere else.
 //   {"tasks": {"summary": "...", "items": [{"key": "...", "title": "...", "state": "..."}]}}
 // stdout, one word per line, for the dashboard: click, dashboard, settings, quit,
-//   open <task key>, size <scale>, bubbles 0|1, visible 0|1.
+//   open <task key>, size <scale>, bubbles 0|1, visible 0|1, still 0|1, pet <folder>.
+// "click" (on the pet) and "dashboard" (menu) both bring the dashboard window forward,
+// even when its 숨기기 button has hidden it.
 // The menu bar icon carries the same controls as the dashboard's settings.
 import AppKit
 
@@ -212,7 +216,7 @@ final class Pet: NSObject, NSMenuDelegate {
     let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     var x: CGFloat, y: CGFloat, screenLeft: CGFloat, screenWidth: CGFloat
     var W: CGFloat = 260, H: CGFloat = 230
-    var scale: CGFloat = 1, bubbles = true, visible = true
+    var scale: CGFloat = 1, bubbles = true, visible = true, still = false
     var summary = "", tasks: [[String: String]] = []
     var actions: [() -> Void] = []
     var dir: CGFloat = -1, time = 0, mode = "idle", rest = 3000
@@ -286,14 +290,14 @@ final class Pet: NSObject, NSMenuDelegate {
         if time < doneUntil && states["done"] != nil { return "done" }
         if mode == "alert" { return states["alert"] != nil ? "alert" : "idle" }
         if press != nil { return "idle" }
-        if mode == "busy" || rest <= 0 { return "walk" }
+        if mode == "busy" || (!still && rest <= 0) { return "walk" }
         return states["sleep"] != nil && rest > 1500 ? "sleep" : "idle"
     }
 
     func step() {
         time += Int(TICK * 1000)
         let state = current()
-        if state == "walk" {
+        if state == "walk" && !still {
             let speed = (states["walk"]?.speed ?? 0) > 0 ? states["walk"]!.speed : 1.6
             x += dir * speed * (mode == "busy" ? 1.5 : 1)
             let right = screenLeft + screenWidth - W
@@ -307,6 +311,8 @@ final class Pet: NSObject, NSMenuDelegate {
             }
         } else if mode == "idle" {
             rest -= Int(TICK * 1000)
+            // Staying in place: rest again instead of setting off on a walk.
+            if still && rest <= 0 { rest = Int.random(in: 6000...20000) }
         }
         window.setFrameOrigin(NSPoint(x: x.rounded(), y: y))
         guard let info = states[state] ?? states["idle"] else { return }
@@ -425,6 +431,10 @@ final class Pet: NSObject, NSMenuDelegate {
             self.bubbles.toggle()
             emit("bubbles \(self.bubbles ? 1 : 0)")
         }
+        add(menu, "제자리에 있기", checked: still) { [unowned self] in
+            self.still.toggle()
+            emit("still \(self.still ? 1 : 0)")
+        }
         add(menu, visible ? "펫 숨기기" : "펫 보이기") { [unowned self] in
             self.show(!self.visible)
             emit("visible \(self.visible ? 1 : 0)")
@@ -463,6 +473,7 @@ final class Pet: NSObject, NSMenuDelegate {
                 resize()
             }
             if let on = config["bubbles"] as? Bool { bubbles = on }
+            if let on = config["still"] as? Bool { still = on }
             if let on = config["visible"] as? Bool { show(on) }
         }
         if let list = message["tasks"] as? [String: Any] {
