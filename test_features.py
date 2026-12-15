@@ -85,55 +85,19 @@ class RunningTest(Base):
 class SettingsTest(Base):
     def test_defaults_and_validation(self):
         path = self.dir / "settings.json"
-        path.write_text(json.dumps({"stale_minutes": 7, "notify": "yes", "pet": False}))
+        path.write_text(json.dumps({"stale_minutes": 7, "notify": "yes", "export_titles": True}))
         settings = Settings(path)
-        self.assertEqual((settings["stale_minutes"], settings["notify"], settings["pet"]), (5, True, False))
+        self.assertEqual((settings["stale_minutes"], settings["notify"], settings["export_titles"]), (5, True, True))
         settings.set("stale_minutes", 0)
         self.assertEqual(Settings(path).stale, 0)
 
-    def test_pet_size_and_bubbles(self):
+    def test_old_pet_settings_are_ignored(self):
         path = self.dir / "settings.json"
-        path.write_text(json.dumps({"pet_size": 3, "pet_bubbles": False}))
+        path.write_text(json.dumps({"pet": False, "pet_size": 1.25, "pet_bubbles": False, "pet_path": "/x", "notify": False}))
         settings = Settings(path)
-        self.assertEqual((settings["pet_size"], settings["pet_bubbles"]), (1.0, False))
-        settings.set("pet_size", 1.25)
-        self.assertEqual(Settings(path)["pet_size"], 1.25)
-
-
-class PetFolderTest(Base):
-    def test_skin_and_pet_folders(self):
-        import pet
-        skin = self.dir / "skin"
-        skin.mkdir()
-        (skin / "idle.gif").write_bytes(b"GIF89a")
-        self.assertTrue(pet.is_pet(skin))
-        self.assertFalse(pet.is_pet(skin, skin=False))
-        self.assertEqual(pet.folder_for(str(skin), skin=True), skin)
-        self.assertEqual(pet.folder_for(str(skin)).parent, pet.PETS)  # Tk pets need pet.json
-        self.assertEqual(pet.folder_for(str(self.dir / "missing"), skin=True).parent, pet.PETS)
-
-
-class MacPetTest(Base):
-    def test_commands_and_pending_messages(self):
-        import queue
-        import pet
-        mac = pet.MacPet.__new__(pet.MacPet)
-        mac.proc, mac.closed, mac.pending = None, False, {}
-        mac.lock, mac.clicks = __import__("threading").Lock(), queue.Queue()
-        clicks, commands = [], []
-        mac.on_click, mac.on_command = lambda: clicks.append(1), lambda w, a: commands.append((w, a))
-        mac.root = type("Root", (), {"after": lambda self, ms, fn: None})()
-        mac.mood("busy")
-        mac.mood("alert")
-        mac.show(False)
-        self.assertEqual(mac.pending["mood"], {"mood": "alert"})
-        self.assertEqual(mac.pending["visible"], {"config": {"visible": False}})
-        for line in ("click", "open claude:abc", "size 1.25"):
-            word, _, argument = line.partition(" ")
-            mac.clicks.put((word, argument))
-        mac.poll()
-        self.assertEqual(clicks, [1])
-        self.assertEqual(commands, [("open", "claude:abc"), ("size", "1.25")])
+        self.assertEqual(settings.values, {**Settings.DEFAULTS, "notify": False})
+        settings.set("stale_minutes", 10)
+        self.assertNotIn("pet", json.loads(path.read_text()))
 
 
 class HookScriptTest(Base):

@@ -22,7 +22,7 @@ class FinishedMenuTest(unittest.TestCase):
             previous = Task("previous", state="done")
             path.write_text(json.dumps([previous.fingerprint]))
             folder = Path(folder)
-            (folder / "settings.json").write_text(json.dumps({"pet": False, "notify": False}))
+            (folder / "settings.json").write_text(json.dumps({"notify": False}))
             with patch.dict(dashboard["Dashboard"].__init__.__globals__, {
                     "HiddenTasks": lambda: HiddenTasks(path), "Settings": lambda: Settings(folder / "settings.json"),
                     "APP_DATA": folder, "PID_FILE": folder / "pid", "SHOW_REQUEST": folder / "show",

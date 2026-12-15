@@ -21,7 +21,6 @@ from sources import LABELS as SOURCES, Sources
 TITLE = "AI 작업 현황 | Codex · Claude Code"
 MAC = sys.platform == "darwin"
 WINDOWS = sys.platform == "win32"
-MENU = MAC or WINDOWS  # A menu bar or tray icon carries the pet's controls and the task list.
 TODO_TAB = -1
 UNDO_KEY = "⌘Z" if MAC else "Ctrl+Z"
 BG, PAPER, INK, MUTED = "#F1F4F8", "#FFFFFF", "#172439", "#5C6C80"
@@ -174,7 +173,6 @@ class Dashboard:
         self.settings = Settings()
         self.seen = None
         self.exported = None
-        self.pet = None
         self.menu = tk.Menu(root, tearoff=False)
         self.flash = {}
         self.checked = 0
@@ -230,8 +228,6 @@ class Dashboard:
             root.bind("<Command-comma>", lambda e: self.settings_menu(None))
         root.protocol("WM_DELETE_WINDOW", self.close)
         self.claim_instance()
-        if self.settings["pet"] or MENU:
-            self.toggle_pet(True)
         threading.Thread(target=watch, args=(self.results, self.stop), daemon=True).start()
         self.tick()
 
@@ -290,12 +286,10 @@ class Dashboard:
         stale.add_radiobutton(label="끄기", value=0, variable=self.stale_choice,
                               command=lambda: self.change("stale_minutes", 0))
         menu.add_cascade(label="오래 조용하면 확인 필요로 표시", menu=stale)
-        for key, label in (("notify", "상태가 바뀌면 알림 보내기"), ("pet", "바탕화면 펫 보이기"),
-                           ("export_titles", "상태 파일에 작업 제목 포함")):
-            if key == "notify" and not MENU:
+        for key, label in (("notify", "상태가 바뀌면 알림 보내기"), ("export_titles", "상태 파일에 작업 제목 포함")):
+            if key == "notify" and not (MAC or WINDOWS):
                 continue
             var = tk.BooleanVar(value=self.settings[key])
-            setattr(self, "var_" + key, var)
             menu.add_checkbutton(label=label, variable=var, command=lambda k=key, v=var: self.change(k, v.get()))
         menu.add_separator()
         if claude_hooks.installed():
@@ -314,8 +308,6 @@ class Dashboard:
         except OSError:
             messagebox.showerror(TITLE, "설정을 저장하지 못했습니다.", parent=self.root)
             return
-        if key == "pet":
-            self.toggle_pet(value)
         self.exported = None
         self.render()
 
@@ -333,57 +325,11 @@ class Dashboard:
             return
         messagebox.showinfo(TITLE, "훅을 연결했습니다." if on else "훅 연결을 해제했습니다.", parent=self.root)
 
-    def toggle_pet(self, on):
-        if MENU and self.pet:
-            self.pet.show(on)  # The menu bar or tray icon stays; only the pet hides.
-            return
-        if (on or MENU) and not self.pet:
-            from pet import Pet
-            config = {"size": self.settings["pet_size"], "bubbles": self.settings["pet_bubbles"],
-                      "visible": bool(self.settings["pet"])}
-            try:
-                self.pet = Pet(self.root, lambda: self.bring_front(TABS["attention"] if self.attention() else None),
-                               name=self.settings["pet_path"] or None, on_command=self.pet_command, config=config)
-            except (IndexError, OSError, ValueError, KeyError, tk.TclError):
-                self.pet = None  # The pet's pictures are missing or unreadable; the dashboard still works.
-        elif not on and self.pet:
-            self.pet.destroy()
-            self.pet = None
-
-    def pet_command(self, word, argument):
-        """A choice from the menu bar icon (macOS) or the tray icon (Windows)."""
-        if word == "dashboard":
-            self.bring_front()
-        elif word == "settings":
-            self.bring_front()
-            self.root.after(150, lambda: self.settings_menu(None))
-        elif word == "quit":
-            self.close()
-        elif word == "open":
-            self.open_task(argument)
-        elif word == "size":
-            try:
-                size = float(argument)
-            except ValueError:
-                return
-            if size in Settings.PET_SIZES:
-                self.change("pet_size", size)
-        elif word == "pet":
-            self.change("pet_path", argument)
-        elif word in ("bubbles", "visible"):
-            self.change("pet_bubbles" if word == "bubbles" else "pet", argument == "1")
-            if word == "visible" and hasattr(self, "var_pet"):
-                self.var_pet.set(argument == "1")
-
-    def attention(self):
-        now = time.time()
-        return any(GROUP[self.status(t, now)] == 2 for t in self.visible())
-
     def visible(self):
         return [t for t in self.tasks if t.fingerprint not in self.hidden.entries]
 
     def announce(self, tasks):
-        """Tell the user, by notification and the pet, when a task needs them or ends."""
+        """Tell the user, by notification, when a task needs them or ends."""
         now = time.time()
         current = {t.key: (self.status(t, now), t) for t in tasks if t.fingerprint not in self.hidden.entries}
         if self.seen is not None:
@@ -402,18 +348,7 @@ class Dashboard:
                     continue
                 if self.settings["notify"]:
                     notify(name, message)
-                if self.pet:
-                    self.pet.say(f"{name}\n{message}", alert=state != "done", done=state == "done")
         self.seen = {key: state for key, (state, _) in current.items()}
-        if self.pet and MENU:
-            self.pet.tasks(self.summary(current), [
-                {"key": key, "title": (task.project or task.title or "")[:40], "state": LABELS[state][0]}
-                for key, (state, task) in sorted(current.items(), key=lambda kv: (GROUP[kv[1][0]], -kv[1][1].last))
-                if GROUP[state] < 3])
-        if self.pet:
-            states = [s for s, _ in current.values()]
-            self.pet.mood("alert" if any(GROUP[s] == 2 for s in states)
-                          else "busy" if any(GROUP[s] == 1 for s in states) else "idle")
 
     def export(self):
         """Write a small summary other apps can read; no prompts unless the user allows titles."""
@@ -540,14 +475,6 @@ class Dashboard:
 
     def card_hover(self, e):
         self.set_hover(self.card_at(e))
-
-    @staticmethod
-    def summary(current):
-        counts = {group: sum(GROUP[s] == group for s, _ in current.values()) for group in (1, 2)}
-        parts = [f"진행 중 {counts[1]}"] if counts[1] else []
-        if counts[2]:
-            parts.append(f"확인 필요 {counts[2]}")
-        return " · ".join(parts)
 
     def card_click(self, e):
         self.open_task(self.card_at(e))
