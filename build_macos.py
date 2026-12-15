@@ -26,7 +26,7 @@ INFO = {
     "CFBundleURLTypes": [{"CFBundleURLName": "AI Work Monitor", "CFBundleURLSchemes": ["aiworkmonitor"]}],
 }
 SOURCES = ("dashboard.pyw", "monitor.py", "claude_hooks.py", "monitor_hook.py", "opener.py", "pet.py",
-           "pet_mac.swift")
+           "pet_mac.swift", "sources.py")
 
 
 def uint(value):

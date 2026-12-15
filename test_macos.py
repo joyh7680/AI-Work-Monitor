@@ -40,6 +40,23 @@ class MacTest(unittest.TestCase):
                 if name.endswith((".py", ".pyw")):
                     compile(source, name, "exec")
 
+    def test_bundle_has_every_local_module(self):
+        """Every repo module the Mac app imports must be copied into the bundle."""
+        import ast
+        pending, seen = ["dashboard.pyw"], set()
+        while pending:
+            name = pending.pop()
+            if name in seen:
+                continue
+            seen.add(name)
+            for node in ast.walk(ast.parse((ROOT / name).read_text(encoding="utf8"))):
+                modules = [a.name for a in node.names] if isinstance(node, ast.Import) else \
+                    [node.module] if isinstance(node, ast.ImportFrom) and node.module else []
+                for module in modules:
+                    if (ROOT / f"{module}.py").exists() and not module.startswith("win_"):
+                        pending.append(f"{module}.py")
+        self.assertLessEqual(seen, set(build_macos.SOURCES))
+
     def test_mac_paths_and_open(self):
         with patch.object(sys, "platform", "darwin"):
             monitor = runpy.run_path(str(ROOT / "monitor.py"))
