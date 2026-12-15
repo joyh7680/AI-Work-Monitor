@@ -11,6 +11,48 @@ BG, PAPER, INK, MUTED = "#F1F4F8", "#FFFFFF", "#172439", "#5C6C80"
 LINE, TEAL = "#DDE5ED", "#007968"
 
 
+class TodoEditDialog(simpledialog.Dialog):
+    """Use the same single-line native control for creating and editing tasks."""
+    def __init__(self, app, text):
+        self.app = app
+        self.original = text
+        super().__init__(app.root, "할 일 수정")
+
+    def body(self, master):
+        px = self.app.px
+        self.resizable(False, False)
+        self.configure(bg=BG)
+        master.configure(bg=BG, padx=px(12), pady=px(8))
+        tk.Label(master, text="할 일", font=self.app.typeface(13, True),
+                 bg=BG, fg=INK).pack(anchor="w", pady=(0,px(6)))
+        border = tk.Frame(master, bg=PAPER, highlightbackground=TEAL, highlightthickness=1)
+        border.pack(fill="x")
+        self.entry = WindowsEntry(border, self.app, self.ok, cancel=self.cancel, initial=self.original)
+        self.entry.configure(width=px(302), height=px(30))
+        self.entry.pack(padx=px(10), pady=px(5))
+        return self.entry
+
+    def buttonbox(self):
+        px = self.app.px
+        buttons = tk.Frame(self, bg=BG)
+        buttons.pack(anchor="e", padx=px(17), pady=(0,px(14)))
+        for label, action, bg, fg in (("취소", self.cancel, PAPER, MUTED),
+                                      ("저장", self.ok, TEAL, PAPER)):
+            tk.Button(buttons, text=label, command=action, font=self.app.typeface(13, True),
+                      bg=bg, fg=fg, activebackground=bg, activeforeground=fg,
+                      width=7, pady=px(5), relief="flat", cursor="hand2").pack(side="left", padx=(px(8),0))
+        self.bind("<Escape>", self.cancel)
+        self.bind("<Return>", self.ok)
+
+    def validate(self):
+        self.entry.finish_composition()
+        self.value = self.entry.get().strip()
+        return bool(self.value)
+
+    def apply(self):
+        self.result = self.value
+
+
 class TodoPanel:
     def __init__(self, dashboard, folder=None):
         self.app = dashboard
@@ -120,8 +162,7 @@ class TodoPanel:
         if self.items[index]["done"]:
             return
         day = self.day
-        value = simpledialog.askstring("할 일 수정", "할 일을 수정하세요.",
-                                       initialvalue=self.items[index]["text"], parent=self.app.root)
+        value = TodoEditDialog(self.app, self.items[index]["text"]).result
         if day == self.day and value and value.strip():
             items = self.items.copy()
             items[index] = {"text":value.strip(), "done":False}

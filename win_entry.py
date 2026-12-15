@@ -40,20 +40,22 @@ commit = api(imm, "ImmNotifyIME", wt.BOOL, wt.HANDLE, wt.DWORD, wt.DWORD, wt.DWO
 release = api(imm, "ImmReleaseContext", wt.BOOL, wt.HWND, wt.HANDLE)
 
 WM_CHAR, WM_NCDESTROY = 0x102, 0x82
-WM_SETFONT, EM_SETSEL = 0x30, 0xB1
+WM_SETFONT, EM_SETSEL, EM_SCROLLCARET = 0x30, 0xB1, 0xB7
 WM_IME_STARTCOMPOSITION, WM_IME_ENDCOMPOSITION = 0x10D, 0x10E
 
 
 class WindowsEntry(tk.Frame):
-    def __init__(self, parent, app, submit):
+    def __init__(self, parent, app, submit, *, cancel=None, initial=""):
         super().__init__(parent, bg="white", borderwidth=0, highlightthickness=0)
         self.app, self.submit = app, submit
+        self.cancel = cancel
+        self.select_initial = bool(initial)
         self.pending = deque()
         self.composing = False
         self.font = None
         self.line_height = app.typeface(14,False).metrics("linespace")
         # WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL
-        self.hwnd = create(0, "EDIT", "", 0x50010080, 0, 0, 1, self.line_height,
+        self.hwnd = create(0, "EDIT", initial, 0x50010080, 0, 0, 1, self.line_height,
                            self.winfo_id(), None, None, None)
         if not self.hwnd:
             raise ct.WinError(ct.get_last_error())
@@ -81,6 +83,10 @@ class WindowsEntry(tk.Frame):
             self.timer = None
         self.pending.clear()
 
+    def destroy(self):
+        self.unmapped(None)
+        super().destroy()
+
     def dispatch(self):
         # Only call Tk on its own event loop, never from a native window callback.
         self.timer = self.after(25, self.dispatch)
@@ -99,6 +105,11 @@ class WindowsEntry(tk.Frame):
         if self.hwnd and self.winfo_ismapped():
             self.need_focus = False
             focus(self.hwnd)
+            # The initial EDIT is only one pixel wide until Tk lays out the dialog.
+            if self.select_initial:
+                self.select_initial = False
+                send(self.hwnd, EM_SETSEL, 0, -1)
+            send(self.hwnd, EM_SCROLLCARET, 0, 0)
 
     def finish_composition(self):
         if self.composing:
@@ -134,11 +145,18 @@ class WindowsEntry(tk.Frame):
             self.composing = msg == WM_IME_STARTCOMPOSITION
         if msg == WM_CHAR:
             if key == 13:
-                self.pending.append(self.app.toggle_size if key_state(0x11) < 0 else self.submit)
+                compact = self.cancel is None and key_state(0x11) < 0
+                self.pending.append(self.app.toggle_size if compact else self.submit)
                 return 0
             if key == 1:  # Ctrl+A
                 send(hwnd, EM_SETSEL, 0, -1)
                 return 0
+            if self.cancel is not None:
+                if key == 27 and not self.composing:
+                    self.pending.append(self.cancel)
+                    return 0
+                # Keep dashboard shortcuts out of the modal editing session.
+                return default_proc(hwnd, msg, key, data)
             if key == 26 and not length(hwnd):  # Ctrl+Z on an empty field
                 self.pending.append(self.app.undo)
                 return 0

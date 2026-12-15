@@ -40,7 +40,8 @@ class TodoTests(unittest.TestCase):
         p.row_click(SimpleNamespace(x=self.app.px(38),y=self.app.px(25)))
         p.change_day(p.day)
         self.assertTrue(p.items[0]["done"])
-        with patch("win_todos.simpledialog.askstring",return_value="자료 수정") as dialog:
+        with patch("win_todos.TodoEditDialog") as dialog:
+            dialog.return_value.result = "자료 수정"
             p.edit(0)
             dialog.assert_not_called()
             p.toggle(0)
@@ -67,6 +68,33 @@ class TodoTests(unittest.TestCase):
         self.assertEqual(p.items, [{"text":"한글 입력 준비 중", "done":False}])
         self.assertFalse(entry.get())
         entry.unmapped(None)
+
+    def test_edit_uses_single_line_entry_and_keeps_long_text(self):
+        from win_entry import WindowsEntry, WM_CHAR
+        from win_todos import TodoEditDialog
+        from tkinter import simpledialog
+
+        def init_hidden(dialog, parent, title):
+            tk.Toplevel.__init__(dialog, parent)
+            dialog.withdraw()
+            dialog.body(tk.Frame(dialog))
+
+        original = "긴 한글 입력 확인 " * 12
+        with patch.object(simpledialog.Dialog, "__init__", init_hidden):
+            dialog = TodoEditDialog(self.app, original)
+        entry = dialog.entry
+        self.assertIsInstance(entry, WindowsEntry)
+        self.assertEqual(entry.line_height, self.panel.entry.line_height)
+        self.assertEqual(entry.get(), original)
+        entry.replace_text("  ")
+        self.assertFalse(dialog.validate())
+        entry.replace_text(original + "끝")
+        self.assertTrue(dialog.validate())
+        dialog.apply()
+        self.assertEqual(dialog.result, original + "끝")
+        entry.on_message(entry.hwnd, WM_CHAR, 27, 0, 1, 0)
+        self.assertEqual(entry.pending.pop(), dialog.cancel)
+        dialog.destroy()
 
     def test_day_switch_scroll_and_deletion(self):
         p = self.panel
