@@ -2,15 +2,60 @@
 # Finder starts the app without a login shell or the user's interactive PATH.
 set -eu
 cd -P "$(dirname "$0")/../Resources"
+DATA="$HOME/Library/Application Support/AIWorkMonitor"
 
-for python in /Library/Frameworks/Python.framework/Versions/Current/bin/python3 \
-              /opt/homebrew/bin/python3 /usr/local/bin/python3 \
-              /Library/Frameworks/Python.framework/Versions/3.*/bin/python3
-do
-    if [ -x "$python" ] && "$python" -E -s -B -c 'import sys, tkinter; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; then
+# A second launch, for example from aiworkmonitor://show, brings the open window forward.
+if [ -f "$DATA/dashboard.pid" ]; then
+    pid=$(cat "$DATA/dashboard.pid" 2>/dev/null || true)
+    case "$pid" in
+        ''|*[!0-9]*) ;;
+        *) if ps -p "$pid" -o command= 2>/dev/null | grep -q "dashboard.pyw"; then
+               : > "$DATA/show-request"
+               exit 0
+           fi ;;
+    esac
+fi
+
+# Versioned names keep working when a Homebrew upgrade drops the plain python3 link.
+candidates() {
+    for python in /Library/Frameworks/Python.framework/Versions/Current/bin/python3 \
+                  /opt/homebrew/bin/python3 /usr/local/bin/python3 \
+                  /opt/homebrew/bin/python3.1[1-9] /usr/local/bin/python3.1[1-9] \
+                  /opt/homebrew/opt/python@3.1[1-9]/bin/python3.1[1-9] \
+                  /Library/Frameworks/Python.framework/Versions/3.*/bin/python3
+    do
+        [ -x "$python" ] && printf '%s\n' "$python"
+    done
+    return 0
+}
+
+for python in $(candidates); do
+    if "$python" -E -s -B -c 'import sys, tkinter; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; then
         exec "$python" -E -s -B "$PWD/dashboard.pyw"
     fi
 done
+
+# Python 3.11+ without Tkinter: Homebrew ships Tk as a separate formula.
+fix=""
+for python in $(candidates); do
+    version=$("$python" -E -s -B -c 'import sys; print("%d.%d" % sys.version_info[:2]) if sys.version_info >= (3, 11) else None' 2>/dev/null || true)
+    case "$python" in
+        /opt/homebrew/*|/usr/local/*) [ -n "$version" ] && [ "$version" != "None" ] && fix="brew install python-tk@$version" && break ;;
+    esac
+done
+
+if [ -n "$fix" ]; then
+    /usr/bin/osascript - "$fix" <<'APPLESCRIPT'
+on run argv
+    set fixCommand to item 1 of argv
+    display alert "Tkinter가 설치되어 있지 않습니다" message "Homebrew로 설치한 Python에는 화면 표시용 Tkinter가 따로 필요합니다. 터미널에서 아래 명령을 실행한 뒤 다시 열어 주세요." & return & return & fixCommand buttons {"닫기", "명령 복사"} default button "명령 복사"
+    if button returned of result is "명령 복사" then
+        set the clipboard to fixCommand
+    end if
+end run
+APPLESCRIPT
+    exit 1
+fi
 
 /usr/bin/osascript <<'APPLESCRIPT'
 display alert "Python 설치가 필요합니다" message "AI 작업 현황을 실행하려면 Python 3.11 이상과 Tkinter가 필요합니다. Python 공식 사이트의 macOS 설치 패키지를 설치한 뒤 다시 열어 주세요." buttons {"닫기", "Python 다운로드 페이지"} default button "닫기"

@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from monitor import HiddenTasks, Task
+from monitor import HiddenTasks, Settings, Task
 
 
 class FinishedMenuTest(unittest.TestCase):
@@ -21,7 +21,12 @@ class FinishedMenuTest(unittest.TestCase):
             path = Path(folder) / "hidden.json"
             previous = Task("previous", state="done")
             path.write_text(json.dumps([previous.fingerprint]))
-            with patch.dict(dashboard["Dashboard"].__init__.__globals__, {"HiddenTasks": lambda: HiddenTasks(path)}):
+            folder = Path(folder)
+            (folder / "settings.json").write_text(json.dumps({"pet": False, "notify": False}))
+            with patch.dict(dashboard["Dashboard"].__init__.__globals__, {
+                    "HiddenTasks": lambda: HiddenTasks(path), "Settings": lambda: Settings(folder / "settings.json"),
+                    "APP_DATA": folder, "PID_FILE": folder / "pid", "SHOW_REQUEST": folder / "show",
+                    "STATE_FILE": folder / "state.json"}):
                 app = dashboard["Dashboard"](root)
             app.loading = False
             now = time.time()
