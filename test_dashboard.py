@@ -11,24 +11,65 @@ from unittest.mock import patch
 from monitor import HiddenTasks, Settings, Task
 
 
-class FinishedMenuTest(unittest.TestCase):
-    def test_clear_and_undo(self):
+class DashboardTest(unittest.TestCase):
+    def make_app(self, path):
         dashboard = runpy.run_path(str(Path(__file__).with_name("dashboard.pyw")))
         root = tk.Tk()
         root.withdraw()
         self.addCleanup(root.destroy)
-        with patch("threading.Thread.start"), tempfile.TemporaryDirectory() as folder:
+        folder = path.parent
+        (folder / "settings.json").write_text(json.dumps({"pet": False, "notify": False}))
+        cls = dashboard["Dashboard"]
+        with patch("threading.Thread.start"), patch.object(root, "after"), patch.dict(cls.__init__.__globals__, {
+                "HiddenTasks": lambda: HiddenTasks(path), "Settings": lambda: Settings(folder / "settings.json"),
+                "APP_DATA": folder, "PID_FILE": folder / "pid", "SHOW_REQUEST": folder / "show",
+                "STATE_FILE": folder / "state.json"}):
+            app = cls(root)
+        app.loading = False
+        return app
+
+    def test_click_hides_only_selected_turn(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "hidden.json"
+            app = self.make_app(path)
+            first = Task("first", state="done", turn="one")
+            second = Task("second", state="done")
+            app.tasks = [first, second]
+            app.flash = {first.key: time.time() + 60}
+            app.render()
+            # Tk dispatches generated mouse events only to mapped widgets.
+            app.root.attributes("-alpha", 0)
+            app.root.deiconify()
+            app.root.update()
+            with patch.object(app, "open_task") as opened:
+                app.card_click(SimpleNamespace(x=0, y=0))
+                opened.assert_not_called()
+                self.assertFalse(app.hidden.entries)
+                for stamp in (1000, 1100):
+                    app.listing.event_generate("<Button-1>", x=app.px(50), y=app.px(25), time=stamp)
+                    app.listing.event_generate("<ButtonRelease-1>", x=app.px(50), y=app.px(25), time=stamp+10)
+                opened.assert_called_once_with(first.key)
+            self.assertEqual(app.finished, [second])
+            self.assertFalse(app.flash)
+            app.hidden = HiddenTasks(path)
+            self.assertEqual(app.visible(), [second])
+            app.undo()
+            self.assertEqual(app.visible(), [first, second])
+
+            first.state, first.last = "active", time.time()
+            app.select(1)
+            with patch.object(app, "open_task"):
+                app.card_click(SimpleNamespace(x=app.px(50), y=app.px(25)))
+            self.assertEqual(app.visible(), [second])
+            first.turn = "two"
+            self.assertEqual(app.visible(), [first, second])
+
+    def test_clear_and_undo(self):
+        with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "hidden.json"
             previous = Task("previous", state="done")
             path.write_text(json.dumps([previous.fingerprint]))
-            folder = Path(folder)
-            (folder / "settings.json").write_text(json.dumps({"pet": False, "notify": False}))
-            with patch.dict(dashboard["Dashboard"].__init__.__globals__, {
-                    "HiddenTasks": lambda: HiddenTasks(path), "Settings": lambda: Settings(folder / "settings.json"),
-                    "APP_DATA": folder, "PID_FILE": folder / "pid", "SHOW_REQUEST": folder / "show",
-                    "STATE_FILE": folder / "state.json"}):
-                app = dashboard["Dashboard"](root)
-            app.loading = False
+            app = self.make_app(path)
             now = time.time()
             tasks = [Task(str(n), state="done", last=now) for n in range(42)]
             tasks.append(Task("claude:test", state="stopped", last=now))

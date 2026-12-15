@@ -8,7 +8,7 @@ from unittest.mock import ANY, Mock, patch
 import zipfile
 
 import build_macos
-from monitor import project_name
+from monitor import Task, project_name
 
 
 ROOT = Path(__file__).resolve().parent
@@ -66,12 +66,13 @@ class MacTest(unittest.TestCase):
         self.assertEqual(dashboard["UNDO_KEY"], "⌘Z")
         view = Mock()
         key = "00000000-0000-0000-0000-000000000001"
-        view.card_at.return_value = key
+        view.task_at.return_value = Task(key)
         view.open_task.side_effect = lambda k: dashboard["Dashboard"].open_task(view, k)
         with patch("subprocess.run") as launch:
             dashboard["Dashboard"].card_click(view, None)
             launch.assert_called_once_with(["/usr/bin/open", "codex://threads/" + key], check=True, timeout=5)
-            view.card_at.return_value = "wrong-id"
+            view.change_hidden.assert_called_once_with([view.task_at.return_value])
+            view.task_at.return_value = Task("wrong-id")
             dashboard["Dashboard"].card_click(view, None)
             self.assertEqual(launch.call_count, 1)
 
