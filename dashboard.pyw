@@ -16,6 +16,7 @@ from urllib.parse import parse_qs, urlsplit
 import claude_hooks
 import opener
 from monitor import APP_DATA, STALE_CHOICES, HiddenTasks, Monitor, Settings, THREAD
+from sources import LABELS as SOURCES, Sources
 
 TITLE = "AI 작업 현황 | Codex · Claude Code"
 MAC = sys.platform == "darwin"
@@ -147,12 +148,12 @@ def elapsed(seconds):
 
 
 def watch(results, stop):
-    monitor = Monitor()
+    monitor = Monitor(sources=Sources())
     while not stop.is_set():
         try:
             tasks, warning = monitor.poll()
         except FileNotFoundError:
-            tasks, warning = None, "Codex와 Claude Code의 기록을 찾지 못했습니다."
+            tasks, warning = None, "AI 도구의 작업 기록을 찾지 못했습니다."
         except Exception as error:
             tasks, warning = None, f"기록 읽기 실패 ({type(error).__name__})"
         results.put((tasks, warning, time.time()))
@@ -420,7 +421,7 @@ class Dashboard:
         rows = []
         for t in self.visible():
             state = self.status(t, now)
-            row = {"id": t.key, "source": "claude" if t.claude else "codex", "project": t.project,
+            row = {"id": t.key, "source": t.kind, "project": t.project,
                    "status": state, "group": ("", "active", "attention", "done")[GROUP[state]],
                    "since": round(t.start), "last": round(t.last)}
             if self.settings["export_titles"]:
@@ -574,6 +575,24 @@ class Dashboard:
                 self.flash.pop(key, None)
             except (OSError, subprocess.SubprocessError):
                 messagebox.showerror(TITLE, "대화를 열 수 없습니다. Codex 앱의 설치 상태를 확인하세요.", parent=self.root)
+            return
+        if key and ":" in key:  # Other tools' keys look like "cursor:<id>" (sources.py).
+            task = next((t for t in self.tasks if t.key == key), None)
+            if task is not None:
+                self.open_other(task)
+
+    def open_other(self, task):
+        """Orca pane, editor folder or app for tools other than Codex and Claude Code."""
+        name = SOURCES.get(task.kind, (task.kind,))[0]
+        def jump():
+            try:
+                done = bool(task.origin) and opener.open_session(task.origin, task.cwd, title=task.title)
+            except Exception:
+                done = False
+            if not done:
+                self.root.after(0, lambda: messagebox.showinfo(
+                    TITLE, f"이 작업의 화면으로 바로 이동할 수 없습니다.\n{name}에서 작업을 확인하세요.", parent=self.root))
+        threading.Thread(target=jump, daemon=True).start()
 
     def copy_resume(self, key):
         self.root.clipboard_clear()
@@ -785,9 +804,9 @@ class Dashboard:
         self.box(c,15,y+1,w-15,bottom-1,"#F9FCFF" if highlight else PAPER,12,color if highlight else LINE)
         self.box(c,29,y+13,105,y+36,tint,7)
         self.text(c,67,y+24,label,12,color,True,"center")
-        source = "Claude Code" if task.claude else "Codex"
-        x = 115 + (85 if task.claude else 49)
-        self.text(c,115,y+24,source,12,"#A14D26" if task.claude else "#24695E",True)
+        source, tone = SOURCES.get(task.kind, (task.kind, MUTED))
+        x = 115 + self.typeface(12, True).measure(source) / self.scale + 10
+        self.text(c,115,y+24,source,12,tone,True)
         self.text(c,x,y+24,task.project,12,MUTED,width=max(0,w-x-143))
         if state == "active":
             stamp = elapsed(now-task.start) + " 경과"

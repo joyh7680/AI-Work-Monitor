@@ -49,10 +49,16 @@ class Task:
     # Tool calls that started and have no result yet: id -> (tool name, start time).
     running: dict = field(default_factory=dict)
     origin: dict = field(default_factory=dict)
+    # Which tool the task comes from when it is neither Codex nor Claude Code (see sources.py).
+    source: str = ""
 
     @property
     def claude(self):
         return self.key.startswith("claude:")
+
+    @property
+    def kind(self):
+        return "claude" if self.claude else self.source or "codex"
 
     @property
     def fingerprint(self):
@@ -413,7 +419,7 @@ class HookStates:
 
 
 class Monitor:
-    def __init__(self, home=HOME, claude_home=CLAUDE_HOME, hooks=None):
+    def __init__(self, home=HOME, claude_home=CLAUDE_HOME, hooks=None, sources=None):
         self.root = home / "sessions"
         self.claude_root = claude_home / "projects"
         self.index = home / "session_index.jsonl"
@@ -421,6 +427,8 @@ class Monitor:
         self.version = None
         self.readers = {}
         self.hooks = hooks if hooks is not None else HookStates()
+        # Other AI tools (sources.Sources); the dashboard turns them on, tests leave them off.
+        self.sources = sources
 
     def refresh_titles(self):
         stat = self.index.stat()
@@ -438,7 +446,10 @@ class Monitor:
 
     def poll(self):
         if not self.root.is_dir() and not self.claude_root.is_dir():
-            raise FileNotFoundError(self.root)
+            others = self.sources.poll([]) if self.sources else []
+            if not others:
+                raise FileNotFoundError(self.root)
+            return others, ""
         warning = ""
         if self.root.is_dir():
             try:
@@ -475,4 +486,6 @@ class Monitor:
             t.title = t.title or self.titles.get(t.key) or t.project or "새 작업"
             tasks.append(t)
         self.readers = readers
+        if self.sources:
+            tasks += self.sources.poll(tasks, now)
         return tasks, warning
