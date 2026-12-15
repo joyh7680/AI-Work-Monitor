@@ -81,7 +81,7 @@ def build(destination):
         add(f"{APP}/Info.plist", plistlib.dumps(INFO))
         add(f"{APP}/MacOS/{EXECUTABLE}", source("macos/AIWorkMonitor"), 0o755)
         add(f"{APP}/Resources/Monitor.icns", app_icon())
-        for name in SOURCES:
+        for name in SOURCES + ("LICENSE",):
             add(f"{APP}/Resources/{name}", source(name))
         for path in sorted((ROOT / "pets").rglob("*")):
             if path.is_file() and path.suffix in (".png", ".json", ".txt", ".md"):
