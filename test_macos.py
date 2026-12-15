@@ -57,6 +57,23 @@ class MacTest(unittest.TestCase):
                         pending.append(f"{module}.py")
         self.assertLessEqual(seen, set(build_macos.SOURCES))
 
+    def test_float_over_full_screen_order(self):
+        import macwindow
+        calls = []
+        root = Mock()
+        root.withdraw.side_effect = lambda: calls.append("withdraw")
+        root.deiconify.side_effect = lambda: calls.append("deiconify")
+        root.after.side_effect = lambda ms, fn: fn()
+        root.title.return_value = "AI 작업 현황"
+        with patch.object(sys, "platform", "darwin"), \
+                patch.object(macwindow, "set_accessory", side_effect=lambda on: calls.append(("policy", on))), \
+                patch.object(macwindow, "float_window", side_effect=lambda t, on: calls.append(("float", t, on))):
+            macwindow.float_over_full_screen(root, True)
+        # The Dock policy changes while the window is hidden, the Space behaviour after it shows.
+        self.assertEqual(calls, ["withdraw", ("policy", True), "deiconify", ("float", "AI 작업 현황", True)])
+        with patch.object(sys, "platform", "win32"):
+            self.assertIsNone(macwindow.float_over_full_screen(Mock(), True))
+
     def test_mac_paths_and_open(self):
         with patch.object(sys, "platform", "darwin"):
             monitor = runpy.run_path(str(ROOT / "monitor.py"))
