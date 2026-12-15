@@ -31,13 +31,32 @@ class MacTest(unittest.TestCase):
             self.assertEqual(icon[:4], b"icns")
             self.assertEqual(int.from_bytes(icon[4:8], "big"), len(icon))
             self.assertIn("⌘Z", archive.read("사용 안내.txt").decode())
-            self.assertEqual(len(archive.namelist()), 7)
+            self.assertEqual(len(archive.namelist()), 5 + len(build_macos.SOURCES))
             self.assertEqual(archive.read(f"{base}/Resources/LICENSE").decode(),
                              (ROOT / "LICENSE").read_text(encoding="utf8"))
-            for name in ("dashboard.pyw", "monitor.py"):
+            self.assertEqual(info["CFBundleURLTypes"][0]["CFBundleURLSchemes"], ["aiworkmonitor"])
+            for name in build_macos.SOURCES:
                 source = archive.read(f"{base}/Resources/{name}")
                 self.assertEqual(source.decode(), (ROOT / name).read_text(encoding="utf8"))
-                compile(source, name, "exec")
+                if name.endswith((".py", ".pyw")):
+                    compile(source, name, "exec")
+
+    def test_bundle_has_every_local_module(self):
+        """Every repo module the Mac app imports must be copied into the bundle."""
+        import ast
+        pending, seen = ["dashboard.pyw"], set()
+        while pending:
+            name = pending.pop()
+            if name in seen:
+                continue
+            seen.add(name)
+            for node in ast.walk(ast.parse((ROOT / name).read_text(encoding="utf8"))):
+                modules = [a.name for a in node.names] if isinstance(node, ast.Import) else \
+                    [node.module] if isinstance(node, ast.ImportFrom) and node.module else []
+                for module in modules:
+                    if (ROOT / f"{module}.py").exists() and not module.startswith("win_"):
+                        pending.append(f"{module}.py")
+        self.assertLessEqual(seen, set(build_macos.SOURCES))
 
     def test_mac_paths_and_open(self):
         with patch.object(sys, "platform", "darwin"):
@@ -49,6 +68,7 @@ class MacTest(unittest.TestCase):
         view = Mock()
         key = "00000000-0000-0000-0000-000000000001"
         view.card_at.return_value = key
+        view.open_task.side_effect = lambda k: dashboard["Dashboard"].open_task(view, k)
         with patch("subprocess.run") as launch:
             dashboard["Dashboard"].card_click(view, None)
             launch.assert_called_once_with(["/usr/bin/open", "codex://threads/" + key], check=True, timeout=5)
@@ -63,7 +83,11 @@ class MacTest(unittest.TestCase):
         root.winfo_screenheight.return_value = 900
         root.winfo_screenwidth.return_value = 1440
         cls = dashboard["Dashboard"]
-        with patch.dict(cls.__init__.__globals__, {"tk": Mock(), "HiddenTasks": Mock()}), \
+        settings = Mock()
+        settings.__getitem__ = Mock(return_value=False)
+        with patch.dict(cls.__init__.__globals__, {"tk": Mock(), "HiddenTasks": Mock(),
+                                                   "Settings": Mock(return_value=settings),
+                                                   "PID_FILE": Mock(), "SHOW_REQUEST": Mock()}), \
                 patch("threading.Thread.start"), patch.object(cls, "tick"):
             app = cls(root)
             root.bind.assert_any_call("<Command-z>", ANY)

@@ -15,8 +15,12 @@ HOME = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser()
 CLAUDE_HOME = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude").expanduser()
 DATA_ROOT = (Path.home() / "Library" / "Application Support" if sys.platform == "darwin"
              else Path(os.environ.get("LOCALAPPDATA") or Path.home()))
-PREFERENCES = DATA_ROOT / "AIWorkMonitor" / "hidden.json"
+APP_DATA = DATA_ROOT / "AIWorkMonitor"
+PREFERENCES = APP_DATA / "hidden.json"
+SETTINGS = APP_DATA / "settings.json"
+HOOK_STATES = APP_DATA / "hooks"
 STALE = 300
+STALE_CHOICES = (1, 3, 5, 10, 15, 30)
 DAY = 24 * 3600
 THREAD = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
 EVENT = re.compile(rb'"type"\s*:\s*"(task_started|task_complete|turn_aborted|task_aborted|user_message|agent_message|message|function_call|function_call_output|session_meta)"')
@@ -40,24 +44,45 @@ class Task:
     last: float = 0
     note: str = ""
     turn: str = ""
+    cwd: str = ""
     waiting: set = field(default_factory=set)
+    # Tool calls that started and have no result yet: id -> (tool name, start time).
+    running: dict = field(default_factory=dict)
+    origin: dict = field(default_factory=dict)
+    # Which tool the task comes from when it is neither Codex nor Claude Code (see sources.py).
+    source: str = ""
 
     @property
     def claude(self):
         return self.key.startswith("claude:")
 
     @property
+    def kind(self):
+        return "claude" if self.claude else self.source or "codex"
+
+    @property
     def fingerprint(self):
         identity = f"{self.key}/{self.turn or self.start}"
         return hashlib.sha256(identity.encode()).hexdigest()
 
-    def status(self, now):
+    def status(self, now, stale=STALE):
+        """stale is the quiet period in seconds before asking for a check; 0 turns it off."""
         if self.state == "active":
             if self.waiting:
                 return "waiting"
-            if now - self.last >= STALE:
+            if self.running:
+                return "running"
+            if stale and now - self.last >= stale:
                 return "stale"
         return self.state
+
+    @property
+    def run_started(self):
+        return min((stamp for _, stamp in self.running.values()), default=self.last)
+
+    @property
+    def run_tool(self):
+        return max(self.running.values(), key=lambda item: item[1], default=("", 0))[0]
 
     def consume(self, obj, stamp):
         p = obj["payload"]
@@ -68,12 +93,14 @@ class Task:
                 self.start = stamp
                 self.turn = p.get("turn_id")
                 self.waiting.clear()
+                self.running.clear()
                 self.note = ""
             elif typ in ("task_complete", "turn_aborted", "task_aborted"):
                 if self.turn and p.get("turn_id") and self.turn != p["turn_id"]:
                     return
                 self.state = "done" if typ == "task_complete" else "stopped"
                 self.waiting.clear()
+                self.running.clear()
                 self.note = ""
             elif typ == "agent_message" and p.get("phase") == "commentary":
                 self.note = clean(p.get("message"))
@@ -82,8 +109,11 @@ class Task:
                 self.note = clean(" ".join(item.get("text", "") for item in p.get("content", [])))
             elif typ == "function_call" and p.get("name") == "request_user_input":
                 self.waiting.add(p.get("call_id"))
+            elif typ == "function_call":
+                self.running[p.get("call_id")] = (str(p.get("name") or ""), stamp)
             elif typ == "function_call_output":
                 self.waiting.discard(p.get("call_id"))
+                self.running.pop(p.get("call_id"), None)
 
 
 class Reader:
@@ -128,7 +158,8 @@ class Reader:
                 if p.get("thread_source") not in (None, "user") or isinstance(p.get("source"), dict):
                     self.skip = True
                     return
-                self.task.project = project_name(p.get("cwd") or "")
+                self.task.cwd = str(p.get("cwd") or "")
+                self.task.project = project_name(self.task.cwd)
                 return
         if b'"event_msg"' not in head and b'"response_item"' not in head:
             return
@@ -142,7 +173,7 @@ class Reader:
             return
         if b'"message"' in head and b'"assistant"' not in head and b'"response_item"' in head:
             return
-        if b'"function_call_output"' in head and not self.task.waiting:
+        if b'"function_call_output"' in head and not self.task.waiting and not self.task.running:
             return
         obj = json.loads(line)
         self.task.consume(obj, stamp)
@@ -176,7 +207,8 @@ class ClaudeReader(Reader):
             return
         stamp = datetime.fromisoformat(row["timestamp"]).timestamp()
         if row.get("cwd"):
-            t.project = project_name(row["cwd"])
+            t.cwd = str(row["cwd"])
+            t.project = project_name(t.cwd)
         message = row.get("message") or {}
         content = message.get("content", []) if isinstance(message, dict) else []
         if isinstance(content, str):
@@ -187,6 +219,7 @@ class ClaudeReader(Reader):
             if results:
                 for block in results:
                     t.waiting.discard(block.get("tool_use_id"))
+                    t.running.pop(block.get("tool_use_id"), None)
                 if t.state == "active":
                     t.last = stamp
                     t.note = ""
@@ -196,6 +229,7 @@ class ClaudeReader(Reader):
                 if t.state == "active":
                     t.state, t.last = "stopped", stamp
                     t.waiting.clear()
+                    t.running.clear()
                 return
             if row.get("isCompactSummary") or prompt.startswith(("<local-command-", "<command-name>", "<task-notification>")):
                 return
@@ -205,6 +239,7 @@ class ClaudeReader(Reader):
             t.title = self.custom_title or prompt or "첨부 파일 작업"
             t.state, t.start, t.last, t.note = "active", stamp, stamp, ""
             t.waiting.clear()
+            t.running.clear()
             return
         if t.state != "active":
             return
@@ -224,11 +259,14 @@ class ClaudeReader(Reader):
                     name = block.get("name")
                     if name in ("AskUserQuestion", "ExitPlanMode"):
                         t.waiting.add(block.get("id"))
+                    else:
+                        t.running[block.get("id")] = (str(name or ""), stamp)
                     t.note = {"Read":"파일을 읽고 있습니다.", "Edit":"파일을 수정하고 있습니다.",
                               "Write":"파일을 작성하고 있습니다.", "Bash":"명령을 실행하고 있습니다.",
                               "Grep":"파일 내용을 검색하고 있습니다."}.get(name, "도구를 사용하고 있습니다.")
         if t.state != "active":
             t.waiting.clear()
+            t.running.clear()
             t.note = ""
 
 
@@ -276,14 +314,115 @@ class HiddenTasks:
         self.save([batch for batch in self.history if key not in batch])
 
 
+class Settings:
+    """User choices that change how tasks are judged and shown."""
+    DEFAULTS = {"stale_minutes": 5, "notify": True, "export_titles": False}
+
+    def __init__(self, path=SETTINGS):
+        self.path = path
+        self.values = dict(self.DEFAULTS)
+        try:
+            saved = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            saved = {}
+        if isinstance(saved, dict):
+            minutes = saved.get("stale_minutes")
+            if minutes == 0 or minutes in STALE_CHOICES:
+                self.values["stale_minutes"] = minutes
+            for key in ("notify", "export_titles"):
+                if isinstance(saved.get(key), bool):
+                    self.values[key] = saved[key]
+
+    def __getitem__(self, key):
+        return self.values[key]
+
+    @property
+    def stale(self):
+        return self.values["stale_minutes"] * 60
+
+    def set(self, key, value):
+        self.values[key] = value
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        temp = self.path.with_suffix(".tmp")
+        temp.write_text(json.dumps(self.values), encoding="utf-8")
+        temp.replace(self.path)
+
+
+class HookStates:
+    """Read the small files that the Claude Code hook writes for each session.
+
+    The hook reports what the log cannot show: a permission prompt that waits for the
+    user, the end of a turn whose record is missing, and where the session runs.
+    """
+    STATES = {"active", "waiting", "done", "stopped"}
+
+    def __init__(self, folder=HOOK_STATES):
+        self.folder = folder
+        self.cache = {}
+
+    def load(self):
+        states, cache = {}, {}
+        try:
+            paths = list(self.folder.glob("*.json"))
+        except OSError:
+            paths = []
+        for path in paths:
+            if not THREAD.fullmatch(path.stem):
+                continue
+            try:
+                version = path.stat().st_mtime_ns
+            except OSError:
+                continue
+            entry = self.cache.get(path)
+            if not entry or entry[0] != version:
+                try:
+                    row = json.loads(path.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    continue
+                if not isinstance(row, dict) or row.get("state") not in self.STATES:
+                    continue
+                if not isinstance(row.get("at"), (int, float)):
+                    continue
+                origin = row.get("origin") if isinstance(row.get("origin"), dict) else {}
+                row["origin"] = {k: v for k, v in origin.items() if isinstance(k, str) and isinstance(v, str)}
+                entry = (version, row)
+            cache[path] = entry
+            states[path.stem] = entry[1]
+        self.cache = cache
+        return states
+
+    @staticmethod
+    def apply(task, hook):
+        """Combine one session's hook report with what its log says."""
+        if not hook:
+            return task
+        task.origin = hook["origin"]
+        at = hook["at"]
+        if task.state != "active" or at < task.start - 1:
+            return task  # The report belongs to an earlier turn.
+        if hook["state"] in ("done", "stopped"):
+            task.state = hook["state"]
+            task.last = max(task.last, at)
+            task.waiting.clear()
+            task.running.clear()
+            task.note = ""
+        elif hook["state"] == "waiting" and task.last <= at + 2:
+            # A newer log record means the prompt was answered.
+            task.waiting.add("hook:" + hook.get("event", ""))
+        return task
+
+
 class Monitor:
-    def __init__(self, home=HOME, claude_home=CLAUDE_HOME):
+    def __init__(self, home=HOME, claude_home=CLAUDE_HOME, hooks=None, sources=None):
         self.root = home / "sessions"
         self.claude_root = claude_home / "projects"
         self.index = home / "session_index.jsonl"
         self.titles = {}
         self.version = None
         self.readers = {}
+        self.hooks = hooks if hooks is not None else HookStates()
+        # Other AI tools (sources.Sources); the dashboard turns them on, tests leave them off.
+        self.sources = sources
 
     def refresh_titles(self):
         stat = self.index.stat()
@@ -301,7 +440,10 @@ class Monitor:
 
     def poll(self):
         if not self.root.is_dir() and not self.claude_root.is_dir():
-            raise FileNotFoundError(self.root)
+            others = self.sources.poll([]) if self.sources else []
+            if not others:
+                raise FileNotFoundError(self.root)
+            return others, ""
         warning = ""
         if self.root.is_dir():
             try:
@@ -311,22 +453,33 @@ class Monitor:
         readers = {}
         tasks = []
         now = time.time()
+        hooks = self.hooks.load()
         sources = ((p, Reader) for p in self.root.rglob("rollout-*.jsonl") if THREAD.fullmatch(p.stem[-36:]))
         claude = ((p, ClaudeReader) for p in self.claude_root.glob("*/*.jsonl") if THREAD.fullmatch(p.stem))
         for path, reader_type in itertools.chain(sources, claude):
-            reader = self.readers.get(path) or reader_type(path)
+            reader = self.readers.get(path)
             try:
-                reader.update(path, path.stat())
+                stat = path.stat()
+                if reader is None and stat.st_mtime < now - DAY:
+                    continue  # Untouched for a day: nothing in it would be shown.
+                reader = reader or reader_type(path)
+                reader.update(path, stat)
             except OSError:
                 warning = "일부 기록을 읽지 못했습니다."
                 continue
             readers[path] = reader
             if reader.bad:
                 warning = "일부 기록을 해석하지 못했습니다."
-            t = reader.task
-            if reader.skip or not t.state or (t.status(now) != "active" and now - t.last > DAY):
+            if reader.skip or not reader.task.state:
                 continue
-            title = t.title or self.titles.get(t.key) or t.project or "새 작업"
-            tasks.append(replace(t, title=title, waiting=t.waiting.copy()))
+            t = replace(reader.task, waiting=reader.task.waiting.copy(), running=dict(reader.task.running))
+            if t.claude:
+                HookStates.apply(t, hooks.get(t.key.removeprefix("claude:")))
+            if now - t.last > DAY:
+                continue
+            t.title = t.title or self.titles.get(t.key) or t.project or "새 작업"
+            tasks.append(t)
         self.readers = readers
+        if self.sources:
+            tasks += self.sources.poll(tasks, now)
         return tasks, warning

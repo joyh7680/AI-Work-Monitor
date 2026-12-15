@@ -1,4 +1,6 @@
 """Codex and Claude Code task monitor for Windows and macOS."""
+import base64
+import json
 import os
 import queue
 import subprocess
@@ -8,8 +10,13 @@ import time
 import tkinter as tk
 from tkinter import font, messagebox
 from functools import lru_cache
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
-from monitor import HiddenTasks, Monitor, THREAD
+import claude_hooks
+import opener
+from monitor import APP_DATA, STALE_CHOICES, HiddenTasks, Monitor, Settings, THREAD
+from sources import LABELS as SOURCES, Sources
 
 TITLE = "AI 작업 현황 | Codex · Claude Code"
 MAC = sys.platform == "darwin"
@@ -20,12 +27,115 @@ BG, PAPER, INK, MUTED = "#F1F4F8", "#FFFFFF", "#172439", "#5C6C80"
 LINE, TEAL, AMBER, BLUE = "#DDE5ED", "#007968", "#A64E0E", "#285AB1"
 LABELS = {
     "active": ("진행 중", TEAL, "#DDF6EF"),
+    "running": ("실행 중", TEAL, "#DDF6EF"),
     "waiting": ("입력 대기", AMBER, "#FFF0D9"),
     "stale": ("상태 확인", AMBER, "#FFF0D9"),
     "done": ("응답 완료", BLUE, "#E8F0FF"),
     "stopped": ("중단", MUTED, "#EBEFF4"),
 }
-GROUP = {"active": 1, "waiting": 2, "stale": 2, "done": 3, "stopped": 3}
+GROUP = {"active": 1, "running": 1, "waiting": 2, "stale": 2, "done": 3, "stopped": 3}
+TABS = {"all": 0, "active": 1, "attention": 2, "done": 3}
+PID_FILE = APP_DATA / "dashboard.pid"
+SHOW_REQUEST = APP_DATA / "show-request"
+STATE_FILE = APP_DATA / "state.json"
+TOOLS = {"Bash": "명령을 실행하고 있습니다", "Agent": "하위 에이전트가 작업하고 있습니다",
+         "Task": "하위 에이전트가 작업하고 있습니다", "WebFetch": "웹 페이지를 읽고 있습니다",
+         "WebSearch": "웹을 검색하고 있습니다", "shell": "명령을 실행하고 있습니다",
+         "exec_command": "명령을 실행하고 있습니다"}
+
+
+URL_KEY = r"Software\Classes\aiworkmonitor"
+# Windows toast from the PowerShell that ships with Windows, under PowerShell's own app ID.
+# The text arrives in environment variables, so nothing in it is ever read as script.
+TOAST = r"""
+[void][Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime]
+$type = [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]
+$xml = $type::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02)
+$lines = $xml.GetElementsByTagName('text')
+[void]$lines.Item(0).AppendChild($xml.CreateTextNode($env:AIWM_TITLE))
+[void]$lines.Item(1).AppendChild($xml.CreateTextNode($env:AIWM_BODY))
+$toast = [Windows.UI.Notifications.ToastNotification, Windows.UI.Notifications, ContentType = WindowsRuntime]::new($xml)
+$type::CreateToastNotifier('{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe').Show($toast)
+"""
+
+
+def notify(title, body):
+    """Show a macOS notification or a Windows toast without waiting for it."""
+    if WINDOWS:
+        clean = lambda text: str(text).replace("\0", "")[:200]
+        env = {**os.environ, "AIWM_TITLE": clean(title), "AIWM_BODY": clean(body)}
+        script = base64.b64encode(TOAST.encode("utf-16-le")).decode("ascii")
+        try:
+            subprocess.Popen(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                              "-WindowStyle", "Hidden", "-EncodedCommand", script], env=env,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except OSError:
+            pass
+        return
+    if not MAC:
+        return
+    quote = lambda text: '"' + str(text).replace("\\", "\\\\").replace('"', '\\"') + '"'
+    try:
+        subprocess.Popen(["/usr/bin/osascript", "-e",
+                          f"display notification {quote(body)} with title {quote('AI 작업 현황')} subtitle {quote(title)}"],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        pass
+
+
+def requested_tab(args):
+    """The tab an aiworkmonitor://show?tab=... link asks for: "" without a tab, None without a link."""
+    for url in args:
+        parts = urlsplit(str(url))
+        if parts.scheme == "aiworkmonitor" and (parts.netloc or parts.path.strip("/")) == "show":
+            return parse_qs(parts.query).get("tab", [""])[0]
+    return None
+
+
+def register_url():
+    """Let other apps open aiworkmonitor:// links on Windows, for the current user only.
+
+    The key is rewritten only when missing or pointing elsewhere, for example after the
+    folder moved. pythonw.exe runs the dashboard without a console window.
+    """
+    import winreg
+    python = Path(sys.executable)
+    if python.with_name("pythonw.exe").exists():
+        python = python.with_name("pythonw.exe")
+    command = f'"{python}" "{Path(__file__).resolve()}" "%1"'
+    try:
+        if winreg.QueryValue(winreg.HKEY_CURRENT_USER, URL_KEY + r"\shell\open\command") == command:
+            return False
+    except OSError:
+        pass
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, URL_KEY) as key:
+        winreg.SetValueEx(key, "", 0, winreg.REG_SZ, "URL:AI Work Monitor")
+        winreg.SetValueEx(key, "URL Protocol", 0, winreg.REG_SZ, "")
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, URL_KEY + r"\shell\open\command") as key:
+        winreg.SetValueEx(key, "", 0, winreg.REG_SZ, command)
+    return True
+
+
+def hand_over(tab):
+    """On Windows, pass a link to the dashboard that is already open; True if there is one.
+
+    The running dashboard reads SHOW_REQUEST within a second and switches to the tab;
+    this process, which Windows let take the foreground, raises its window meanwhile.
+    """
+    import ctypes
+    user = ctypes.windll.user32
+    existing = user.FindWindowW("TkTopLevel", TITLE)
+    if not existing:
+        return False
+    if tab is not None:
+        try:
+            SHOW_REQUEST.write_text(tab, encoding="utf-8")
+        except OSError:
+            pass
+    user.ShowWindow(existing, 9)  # SW_RESTORE
+    user.SetForegroundWindow(existing)
+    return True
 
 
 def elapsed(seconds):
@@ -37,12 +147,12 @@ def elapsed(seconds):
 
 
 def watch(results, stop):
-    monitor = Monitor()
+    monitor = Monitor(sources=Sources())
     while not stop.is_set():
         try:
             tasks, warning = monitor.poll()
         except FileNotFoundError:
-            tasks, warning = None, "Codex와 Claude Code의 기록을 찾지 못했습니다."
+            tasks, warning = None, "AI 도구의 작업 기록을 찾지 못했습니다."
         except Exception as error:
             tasks, warning = None, f"기록 읽기 실패 ({type(error).__name__})"
         results.put((tasks, warning, time.time()))
@@ -60,6 +170,9 @@ class Dashboard:
         self.hover = None
         self.tasks = []
         self.hidden = HiddenTasks()
+        self.settings = Settings()
+        self.seen = None
+        self.exported = None
         self.menu = tk.Menu(root, tearoff=False)
         self.flash = {}
         self.checked = 0
@@ -110,14 +223,158 @@ class Dashboard:
         root.bind("<Command-p>" if MAC else "<Control-p>", lambda e: self.toggle_pin())
         if MAC:
             root.createcommand("tk::mac::Quit", self.close)
+            root.createcommand("::tk::mac::LaunchURL", self.open_url)
             root.bind("<Command-w>", lambda e: self.close())
+            root.bind("<Command-comma>", lambda e: self.settings_menu(None))
         root.protocol("WM_DELETE_WINDOW", self.close)
+        self.claim_instance()
         threading.Thread(target=watch, args=(self.results, self.stop), daemon=True).start()
         self.tick()
 
     def close(self):
         self.stop.set()
+        try:
+            if PID_FILE.read_text().strip() == str(os.getpid()):
+                PID_FILE.unlink()
+        except (OSError, ValueError):
+            pass
         self.root.destroy()
+
+    def claim_instance(self):
+        """Let the Mac launcher and other apps find this window instead of opening a second one."""
+        try:
+            APP_DATA.mkdir(parents=True, exist_ok=True)
+            PID_FILE.write_text(str(os.getpid()))
+            SHOW_REQUEST.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    def status(self, task, now):
+        return task.status(now, self.settings.stale)
+
+    def bring_front(self, tab=None):
+        self.root.deiconify()
+        self.root.lift()
+        self.root.attributes("-topmost", True)
+        if not self.pinned:
+            self.root.after(300, lambda: self.root.attributes("-topmost", False))
+        self.root.focus_force()
+        if tab is not None:
+            self.select(tab)
+
+    def open_url(self, *urls):
+        """Handle aiworkmonitor://show?tab=attention from other apps."""
+        tab = requested_tab(urls)
+        if tab is not None:
+            self.bring_front(TABS.get(tab))
+
+    def check_show_request(self):
+        try:
+            tab = SHOW_REQUEST.read_text(encoding="utf-8").strip()
+            SHOW_REQUEST.unlink()
+        except (OSError, ValueError):
+            return
+        self.bring_front(TABS.get(tab))
+
+    def settings_menu(self, e):
+        menu = tk.Menu(self.root, tearoff=False)
+        stale = tk.Menu(menu, tearoff=False)
+        self.stale_choice = tk.IntVar(value=self.settings["stale_minutes"])
+        for minutes in STALE_CHOICES:
+            stale.add_radiobutton(label=f"{minutes}분" + (" (기본)" if minutes == 5 else ""), value=minutes,
+                                  variable=self.stale_choice, command=lambda m=minutes: self.change("stale_minutes", m))
+        stale.add_radiobutton(label="끄기", value=0, variable=self.stale_choice,
+                              command=lambda: self.change("stale_minutes", 0))
+        menu.add_cascade(label="오래 조용하면 확인 필요로 표시", menu=stale)
+        for key, label in (("notify", "상태가 바뀌면 알림 보내기"), ("export_titles", "상태 파일에 작업 제목 포함")):
+            if key == "notify" and not (MAC or WINDOWS):
+                continue
+            var = tk.BooleanVar(value=self.settings[key])
+            menu.add_checkbutton(label=label, variable=var, command=lambda k=key, v=var: self.change(k, v.get()))
+        menu.add_separator()
+        if claude_hooks.installed():
+            menu.add_command(label="Claude Code 훅 연결 해제", command=lambda: self.hooks(False))
+        else:
+            menu.add_command(label="Claude Code 훅 연결하기", command=lambda: self.hooks(True))
+        x, y = (e.x_root, e.y_root) if e else (self.root.winfo_rootx() + self.px(20), self.root.winfo_rooty() + self.px(50))
+        try:
+            menu.tk_popup(x, y)
+        finally:
+            menu.grab_release()
+
+    def change(self, key, value):
+        try:
+            self.settings.set(key, value)
+        except OSError:
+            messagebox.showerror(TITLE, "설정을 저장하지 못했습니다.", parent=self.root)
+            return
+        self.exported = None
+        self.render()
+
+    def hooks(self, on):
+        if on and not messagebox.askokcancel(
+                "Claude Code 훅", "Claude Code 사용자 설정(settings.json)에 이 앱의 훅을 추가합니다.\n"
+                "승인 대기와 응답 종료를 정확하게 알 수 있고, 항목을 누르면 실행 중인 창으로 이동합니다.\n"
+                "다른 훅은 그대로 두며, 처음 바꿀 때 settings.json의 백업을 만듭니다.\n\n"
+                "이미 실행 중인 Claude Code 세션은 다시 시작해야 적용됩니다.", parent=self.root):
+            return
+        try:
+            claude_hooks.install() if on else claude_hooks.uninstall()
+        except (OSError, ValueError) as error:
+            messagebox.showerror(TITLE, f"Claude Code 설정을 바꾸지 못했습니다.\n{error}", parent=self.root)
+            return
+        messagebox.showinfo(TITLE, "훅을 연결했습니다." if on else "훅 연결을 해제했습니다.", parent=self.root)
+
+    def visible(self):
+        return [t for t in self.tasks if t.fingerprint not in self.hidden.entries]
+
+    def announce(self, tasks):
+        """Tell the user, by notification, when a task needs them or ends."""
+        now = time.time()
+        current = {t.key: (self.status(t, now), t) for t in tasks if t.fingerprint not in self.hidden.entries}
+        if self.seen is not None:
+            for key, (state, task) in current.items():
+                before = self.seen.get(key)
+                if before == state or before is None and state != "waiting":
+                    continue
+                name = task.project or task.title
+                if state == "waiting":
+                    message = "승인이나 답변을 기다리고 있습니다"
+                elif state == "stale" and before in ("active", "running"):
+                    message = f"{self.settings['stale_minutes']}분 넘게 새 기록이 없습니다"
+                elif state == "done" and before in ("active", "running", "waiting", "stale"):
+                    message = "응답을 마쳤습니다"
+                else:
+                    continue
+                if self.settings["notify"]:
+                    notify(name, message)
+        self.seen = {key: state for key, (state, _) in current.items()}
+
+    def export(self):
+        """Write a small summary other apps can read; no prompts unless the user allows titles."""
+        now = time.time()
+        rows = []
+        for t in self.visible():
+            state = self.status(t, now)
+            row = {"id": t.key, "source": t.kind, "project": t.project,
+                   "status": state, "group": ("", "active", "attention", "done")[GROUP[state]],
+                   "since": round(t.start), "last": round(t.last)}
+            if self.settings["export_titles"]:
+                row["title"] = t.title
+            rows.append(row)
+        rows.sort(key=lambda r: r["id"])
+        counts = {g: sum(r["group"] == g for r in rows) for g in ("active", "attention", "done")}
+        body = {"version": 1, "counts": counts, "tasks": rows}
+        if body == self.exported:
+            return
+        try:
+            APP_DATA.mkdir(parents=True, exist_ok=True)
+            temp = STATE_FILE.with_suffix(".tmp")
+            temp.write_text(json.dumps({**body, "updated": round(now)}, ensure_ascii=False), encoding="utf-8")
+            temp.replace(STATE_FILE)
+            self.exported = body
+        except OSError:
+            pass
 
     def px(self, x):
         return round(x * self.scale)
@@ -201,7 +458,9 @@ class Dashboard:
 
     def button_click(self, e):
         fn = self.button_at(e)
-        if fn:
+        if fn == "settings":
+            self.settings_menu(e)
+        elif fn:
             fn()
 
     def card_at(self, e):
@@ -218,9 +477,20 @@ class Dashboard:
         self.set_hover(self.card_at(e))
 
     def card_click(self, e):
-        key = self.card_at(e)
+        self.open_task(self.card_at(e))
+
+    def open_task(self, key):
         if key and key.startswith("claude:"):
-            self.claude_resume(key)
+            task = next((t for t in self.tasks if t.key == key), None)
+            origin, cwd, title = (task.origin, task.cwd, task.title) if task else ({}, "", "")
+            def jump():
+                try:
+                    done = opener.open_session(origin, cwd, title=title)
+                except Exception:
+                    done = False
+                if not done:
+                    self.root.after(0, lambda: self.claude_resume(key))
+            threading.Thread(target=jump, daemon=True).start()
             return
         if key and THREAD.fullmatch(key):
             try:
@@ -232,6 +502,28 @@ class Dashboard:
                 self.flash.pop(key, None)
             except (OSError, subprocess.SubprocessError):
                 messagebox.showerror(TITLE, "대화를 열 수 없습니다. Codex 앱의 설치 상태를 확인하세요.", parent=self.root)
+            return
+        if key and ":" in key:  # Other tools' keys look like "cursor:<id>" (sources.py).
+            task = next((t for t in self.tasks if t.key == key), None)
+            if task is not None:
+                self.open_other(task)
+
+    def open_other(self, task):
+        """Orca pane, editor folder or app for tools other than Codex and Claude Code."""
+        name = SOURCES.get(task.kind, (task.kind,))[0]
+        def jump():
+            try:
+                done = bool(task.origin) and opener.open_session(task.origin, task.cwd, title=task.title)
+            except Exception:
+                done = False
+            if not done:
+                self.root.after(0, lambda: messagebox.showinfo(
+                    TITLE, f"이 작업의 화면으로 바로 이동할 수 없습니다.\n{name}에서 작업을 확인하세요.", parent=self.root))
+        threading.Thread(target=jump, daemon=True).start()
+
+    def copy_resume(self, key):
+        self.root.clipboard_clear()
+        self.root.clipboard_append("claude --resume " + key.removeprefix("claude:"))
 
     def claude_resume(self, key):
         session = key.removeprefix("claude:")
@@ -249,9 +541,14 @@ class Dashboard:
             return
         self.menu.delete(0, "end")
         self.menu.add_command(label="목록에서 삭제", command=lambda: self.change_hidden([task]))
+        if task.claude:
+            self.menu.add_command(label="이어서 작업할 명령 복사", command=lambda: self.copy_resume(task.key))
         self.show_menu(e)
 
     def tab_menu(self, e):
+        if e.y / self.scale < 50:
+            self.settings_menu(e)
+            return
         left, top, right, bottom = self.finished_bounds
         if not (left <= e.x/self.scale <= right and top <= e.y/self.scale <= bottom):
             return
@@ -316,7 +613,10 @@ class Dashboard:
                     if old.get(task.key) == "active" and task.state == "done" and task.fingerprint not in self.hidden.entries:
                         self.flash[task.key] = time.time() + 60
                 self.tasks = tasks
+                self.announce(tasks)
+                self.export()
         self.flash = {k:v for k,v in self.flash.items() if v > time.time()}
+        self.check_show_request()
         self.render()
         self.root.after(300 if self.loading else 1000, self.tick)
 
@@ -325,13 +625,14 @@ class Dashboard:
         c, w, h = self.canvas, self.width, self.height
         c.delete("all")
         self.buttons.clear()
-        rows = [(task, task.status(now)) for task in self.tasks if task.fingerprint not in self.hidden.entries]
+        rows = [(task, self.status(task, now)) for task in self.tasks if task.fingerprint not in self.hidden.entries]
         self.finished = [t for t,s in rows if GROUP[s] == 3]
         rows.sort(key=lambda pair: (GROUP[pair[1]], -pair[0].start if pair[1]=="active" else -pair[0].last))
         counts = [len(rows)] + [sum(GROUP[s] == i for _,s in rows) for i in (1,2,3)]
         self.box(c, 16, 14, 48, 46, "#103E43", 9)
         for i, bar in enumerate((8, 18, 12)):
             self.box(c, 23+i*7, 30-bar/2, 27+i*7, 30+bar/2, "#63E2C4", 2)
+        self.buttons.append((16, 14, 128, 46, "settings"))
         self.text(c, 58, 29, "AI 작업", 19, INK, True)
         color = AMBER if self.warning else (MUTED if self.loading else TEAL)
         self.dot(c, 133, 31, 4, color)
@@ -428,12 +729,14 @@ class Dashboard:
         self.box(c,15,y+1,w-15,bottom-1,"#F9FCFF" if highlight else PAPER,12,color if highlight else LINE)
         self.box(c,29,y+13,105,y+36,tint,7)
         self.text(c,67,y+24,label,12,color,True,"center")
-        source = "Claude Code" if task.claude else "Codex"
-        x = 115 + (85 if task.claude else 49)
-        self.text(c,115,y+24,source,12,"#A14D26" if task.claude else "#24695E",True)
+        source, tone = SOURCES.get(task.kind, (task.kind, MUTED))
+        x = 115 + self.typeface(12, True).measure(source) / self.scale + 10
+        self.text(c,115,y+24,source,12,tone,True)
         self.text(c,x,y+24,task.project,12,MUTED,width=max(0,w-x-143))
         if state == "active":
             stamp = elapsed(now-task.start) + " 경과"
+        elif state == "running":
+            stamp = elapsed(now-task.run_started) + "째"
         elif state in ("waiting", "stale"):
             stamp = elapsed(now-task.last) + " 전"
         else:
@@ -444,28 +747,36 @@ class Dashboard:
         self.text(c,w-30,y+54,"›",21,color if highlight else "#8798AB",False,"e")
         if state == "active":
             note = task.note or "요청을 처리하고 있습니다."
+        elif state == "running":
+            tool = task.run_tool
+            note = TOOLS.get(tool, f"{tool or '도구'} 실행 중입니다") + ". 끝나면 자동으로 이어집니다."
         elif state == "waiting":
             note = "대화에서 질문이나 승인 요청을 확인해 주세요."
         elif state == "stale":
-            note = "5분 이상 새 기록이 없습니다. 대화에서 상태를 확인하세요."
+            minutes = self.settings["stale_minutes"]
+            note = f"{minutes}분 이상 새 기록이 없습니다. 대화에서 상태를 확인하세요."
         else:
             return
-        self.text(c,30,y+82,note,13,MUTED if state=="active" else AMBER,width=w-61)
+        self.text(c,30,y+82,note,13,MUTED if state in ("active", "running") else AMBER,width=w-61)
 
 
 def main():
+    tab = requested_tab(sys.argv[1:])
     if WINDOWS:
         import ctypes
         ctypes.windll.user32.SetProcessDPIAware()
-        existing = ctypes.windll.user32.FindWindowW("TkTopLevel", TITLE)
-        if existing:
-            ctypes.windll.user32.ShowWindow(existing, 9)
-            ctypes.windll.user32.SetForegroundWindow(existing)
+        if hand_over(tab):
             return
+        try:
+            register_url()
+        except OSError:
+            pass  # Links stay unavailable; everything else works.
     app = tk.Tk()
     dashboard = Dashboard(app)
     if dashboard.todos and "--todos" in sys.argv:
         dashboard.select(TODO_TAB)
+    if tab is not None:
+        dashboard.open_url(*sys.argv[1:])
     app.mainloop()
 
 

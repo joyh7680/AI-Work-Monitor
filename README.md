@@ -1,10 +1,10 @@
 # AI 작업 현황 | Codex · Claude Code
 
-Codex와 Claude Code에 맡긴 작업을 한 창에서 확인하는 데스크톱 앱입니다. 로컬 세션 기록을 읽어 진행 상태와 경과 시간을 보여 줍니다. Windows에서는 직접 작성한 체크리스트도 함께 관리할 수 있습니다.
+Codex와 Claude Code에 맡긴 작업을 한 창에서 확인하는 데스크톱 앱입니다. Cursor, GitHub Copilot, Gemini CLI, opencode, Aider, Orca, Herdr에서 실행한 작업도 함께 보여 줍니다(아래 [다른 AI 도구](#다른-ai-도구) 참고). 로컬 세션 기록을 읽어 진행 상태와 경과 시간을 보여 줍니다. Windows에서는 직접 작성한 체크리스트도 함께 관리할 수 있습니다.
 
 ## 실행 방법
 
-Python 3.11 이상과 Tkinter가 필요합니다. Codex와 Claude Code 가운데 하나만 사용해도 됩니다.
+Python 3.11 이상과 Tkinter가 필요합니다. Homebrew로 설치한 Python에는 Tkinter가 따로 필요하므로 `brew install python-tk@3.13`처럼 버전에 맞춰 설치하세요. Mac 앱은 Tkinter가 빠진 경우 설치할 명령을 알려 줍니다. Codex와 Claude Code 가운데 하나만 사용해도 됩니다.
 
 - Windows에서는 저장소를 내려받고 **Codex-실행.cmd**를 두 번 클릭하세요. 터미널에서는 `python dashboard.pyw`로 실행할 수 있습니다.
 - Mac에서는 저장소 폴더에서 `python3 dashboard.pyw`를 실행하세요. `python3 build_macos.py`로 **AI-Work-Monitor-macOS.zip**을 만들 수도 있습니다. 이 시험판은 Apple 개발자 서명과 공증을 받지 않았습니다. 자세한 내용은 [Mac 사용 안내](macos/사용%20안내.txt)를 참고하세요.
@@ -27,12 +27,87 @@ Python 3.11 이상과 Tkinter가 필요합니다. Codex와 Claude Code 가운데
 
 - **전체**에서는 대화마다 가장 최근에 맡긴 작업 한 건을 보여 줍니다. 최근 24시간 동안 기록이 추가된 대화만 표시합니다.
 - **진행 중**에서는 최근에 시작한 작업부터 보여 줍니다. 경과 시간 아래에는 Codex가 마지막으로 남긴 진행 안내가 한 줄로 표시됩니다.
-- **확인 필요**에는 응답을 기다리는 입력 요청이 기록된 대화와 5분 이상 새 기록이 없는 작업이 표시됩니다. 일부 승인 요청이나 질문은 기록만으로 구분하기 어렵습니다.
+- **확인 필요**에는 응답을 기다리는 입력 요청이 기록된 대화와 설정한 시간(기본 5분) 동안 새 기록이 없는 작업이 표시됩니다. 훅을 연결하지 않으면 일부 승인 요청이나 질문은 기록만으로 구분하기 어렵습니다. 결과를 기다리는 명령은 **진행 중**에 '실행 중'으로 표시됩니다.
 - **종료**에는 답변을 마친 작업과 중단된 작업이 표시됩니다. ‘응답 완료’만으로 작업의 성공 여부를 판단할 수는 없습니다. 현황판을 열어 둔 동안 답변을 마치면 1분간 ‘방금 완료’로 표시됩니다.
 
-Codex 항목을 클릭하면 앱에서 해당 대화를 엽니다. Claude Code 항목을 클릭하면 대화를 이어서 작업할 수 있는 명령을 복사할지 묻습니다. 복사한 명령은 원래 프로젝트의 터미널에서 실행하세요.
+Codex 항목을 클릭하면 앱에서 해당 대화를 엽니다. Claude Code 항목을 클릭하면 그 세션이 실행 중인 화면으로 이동합니다(아래 표 참고). 실행 위치를 알 수 없으면 대화를 이어서 작업할 수 있는 명령을 복사할지 묻습니다. 복사한 명령은 원래 프로젝트의 터미널에서 실행하세요.
 
 **작게 보기**를 누르면 건수만 표시됩니다. 원하는 상태를 누르면 목록이 다시 펼쳐집니다. Ctrl+M으로 창 크기를 전환하고 Ctrl+P로 다른 창 위에 고정하거나 고정을 해제할 수 있습니다. 창을 닫으면 현황판만 종료되고 Codex는 계속 실행됩니다.
+
+## 정확한 상태: Claude Code 훅 연결
+
+왼쪽 위 로고를 누르거나 머리글을 오른쪽 버튼으로 클릭하면 설정 메뉴가 열립니다. Mac에서는 ⌘,로도 열 수 있습니다. **Claude Code 훅 연결하기**를 선택하면 Claude Code 사용자 설정(`~/.claude/settings.json`)에 이 앱의 훅이 추가됩니다.
+
+- 훅이 승인 요청과 질문(`PermissionRequest`, `Notification`)을 알려 주므로, 명령이 실행 중인 작업과 사용자의 승인을 기다리는 작업을 구분합니다.
+- 응답 종료(`Stop`)를 직접 받으므로, 종료 기록이 누락되어 계속 진행 중으로 보이던 문제가 줄어듭니다.
+- 세션이 실행된 위치(Orca 탭, tmux 창, iTerm2 세션, 터미널 탭, 편집기)를 기록해서, 항목을 누르면 그 화면으로 이동합니다. Windows에서는 세션을 띄운 창의 프로세스(Windows Terminal, 콘솔, VS Code, JetBrains IDE 등)의 번호와 실행 파일 이름을 기록합니다.
+- 다른 훅은 그대로 두고 이 앱의 항목만 추가하거나 제거합니다. 처음 바꿀 때 `settings.json.aiworkmonitor-backup`을 만듭니다.
+- 훅은 세션 ID, 상태, 실행 위치만 `AIWorkMonitor/hooks`에 저장합니다. 요청 문구나 명령 내용은 저장하지 않습니다.
+- 이미 실행 중인 Claude Code 세션은 다시 시작해야 훅이 적용됩니다.
+- 한계: 승인한 명령이 실행되는 동안에는 "승인됨"을 알리는 훅이 없어서, 그 명령이 끝날 때까지 입력 대기로 남을 수 있습니다.
+
+훅을 연결하지 않아도 결과를 기다리는 도구 호출은 **실행 중**으로 표시합니다. 그래서 오래 걸리는 빌드나 테스트가 "상태 확인"으로 바뀌지 않습니다.
+
+## 항목을 누르면 이동하는 곳 (Mac)
+
+| 실행한 곳 | 이동 방법 |
+| --- | --- |
+| Orca | `orca terminal switch`로 해당 탭을 앞으로 가져옵니다 |
+| tmux | 해당 창과 패널을 선택한 뒤 터미널 앱을 앞으로 가져옵니다 |
+| iTerm2, 터미널 | 해당 세션이나 탭을 선택합니다 |
+| VS Code, Cursor, Windsurf, VSCodium, Zed, JetBrains IDE, Android Studio | 해당 프로젝트 폴더를 그 편집기로 엽니다 |
+| Warp, Ghostty, WezTerm 등 그 밖의 앱 | 그 앱을 앞으로 가져옵니다 |
+| 알 수 없는 곳 | 이어서 작업할 명령을 복사합니다 |
+
+## 항목을 누르면 이동하는 곳 (Windows)
+
+Windows에서는 다음 순서로 시도하고, 모두 실패하면 이어서 작업할 명령을 복사할지 묻습니다.
+
+1. Orca에서 실행한 세션이면 `orca terminal switch`로 해당 탭을 앞으로 가져옵니다. 훅 기록이 없어도 폴더와 제목으로 Orca 탭을 찾습니다.
+2. 훅이 기록한 창(Windows Terminal, 콘솔, VS Code 등)을 앞으로 가져옵니다. 최소화되어 있으면 원래 크기로 되돌립니다. 창이 여러 개이면 제목에 프로젝트 폴더 이름이 들어간 창을 고릅니다. 그 프로그램이 이미 종료되었으면 이 단계를 건너뜁니다.
+3. VS Code, Cursor, Windsurf, VSCodium, Zed, JetBrains IDE에서 실행한 세션이면 편집기의 명령줄 도구(`code`, `cursor`, `idea` 등)로 프로젝트 폴더를 엽니다. 명령줄 도구가 PATH에 있어야 합니다.
+
+항목을 오른쪽 버튼으로 클릭하면 언제든 **이어서 작업할 명령 복사**를 선택할 수 있습니다.
+
+## 다른 AI 도구
+
+Codex와 Claude Code 외의 도구는 설치되어 있을 때만 읽습니다. 도구가 없거나 기록을 읽지 못하면 그 도구의 항목만 빠지고 현황판은 그대로 동작합니다. 각 카드의 왼쪽 위에는 작업을 가져온 도구의 이름이 표시됩니다.
+
+| 도구 | 읽는 곳 | 표시할 수 있는 상태 | 항목을 누르면 | 확인 |
+| --- | --- | --- | --- | --- |
+| Orca | `orca worktree ps --json` 명령의 결과 | 진행 중, 입력 대기(질문이나 승인), 응답 완료, 중단 | `orca terminal switch`로 해당 탭을 앞으로 가져옵니다 | 이 Mac에서 확인 |
+| Cursor 편집기 | `state.vscdb`의 채팅 목록 | 진행 중, 입력 대기(승인이 필요한 작업), 응답 완료, 중단 | Cursor로 프로젝트 폴더를 엽니다 | 이 Mac에서 확인 |
+| Cursor CLI(`cursor-agent`) | `~/.cursor/chats`의 `store.db` | 진행 중, 응답 완료 | 바로 이동할 수 없다고 알려 줍니다 | 문서만 확인 |
+| GitHub Copilot CLI | `~/.copilot/session-state`의 `events.jsonl` | 진행 중, 응답 완료, 중단 | 바로 이동할 수 없다고 알려 줍니다 | 문서만 확인 |
+| GitHub Copilot(VS Code) | VS Code `workspaceStorage`의 `chatSessions` | 진행 중, 응답 완료 | VS Code로 프로젝트 폴더를 엽니다 | 문서만 확인 |
+| Gemini CLI | `~/.gemini/tmp`의 `chats` | 진행 중, 입력 대기(도구 승인), 응답 완료 | 바로 이동할 수 없다고 알려 줍니다 | 문서만 확인 |
+| opencode | `~/.local/share/opencode`의 데이터베이스나 JSON 파일 | 진행 중, 응답 완료 | 바로 이동할 수 없다고 알려 줍니다 | 문서만 확인 |
+| Aider | 프로젝트 폴더의 `.aider.chat.history.md` | 진행 중, 응답 완료 | 바로 이동할 수 없다고 알려 줍니다 | 문서만 확인 |
+| Herdr | `herdr agent list` 명령의 결과 | 진행 중, 입력 대기, 응답 완료 | 바로 이동할 수 없다고 알려 줍니다 | 문서만 확인, 출력 형식은 추측 |
+
+- "문서만 확인"으로 표시한 도구는 공개 문서를 바탕으로 구현했고 실제 기록으로는 확인하지 못했습니다. 기록 형식이 문서와 다르면 상태가 부정확하거나 항목이 나타나지 않을 수 있습니다.
+- 상태 정보가 없는 도구(Cursor CLI, Copilot의 VS Code 채팅, opencode, Aider)는 기록 파일이 최근 1분 안에 바뀌었으면 진행 중으로, 그렇지 않으면 응답 완료로 표시합니다.
+- Orca에서 실행한 Claude Code나 Codex 세션은 두 번 표시하지 않습니다. 원래 기록에서 읽은 항목에 Orca 탭 위치를 더해서, 훅을 연결하지 않아도 항목을 누르면 그 탭으로 이동합니다. Orca가 질문이나 승인을 기다린다고 알려 주면 그 항목을 입력 대기로 표시합니다.
+- Aider는 기록을 프로젝트 폴더에 남기므로, 다른 작업이나 Orca 작업 공간으로 이미 알고 있는 폴더만 확인합니다. 디스크 전체를 검색하지 않습니다.
+- Herdr에는 특정 패널로 이동하는 명령이 없어서 항목을 눌러도 이동하지 않습니다. Herdr의 출력 형식은 공개되어 있지 않으므로 JSON 출력과 머리글이 있는 표 형식을 모두 시도하고, 둘 다 해석하지 못하면 표시하지 않습니다.
+- 외부 명령(`orca`, `herdr`)은 5초에 한 번만 짧은 제한 시간으로 실행하고, 명령이 없거나 실패하면 1분 동안 다시 실행하지 않습니다. 데이터베이스는 읽기 전용으로 열고, 최근 하루 동안 바뀐 기록만 최대 30건씩 읽습니다.
+- 요청 문구와 답변은 읽어 들이지 않습니다. 각 도구가 붙인 대화 제목만 표시하고, 제목이 없으면 프로젝트 폴더 이름을 표시합니다.
+- Windows에서는 Cursor와 VS Code의 기록을 `%APPDATA%\Cursor\User`와 `%APPDATA%\Code\User`에서 읽고, 폴더를 열 때 `cursor`, `code` 명령줄 도구를 사용합니다. 명령줄 도구가 PATH에 있어야 합니다.
+
+## 설정
+
+- **오래 조용하면 확인 필요로 표시:** 1, 3, 5(기본), 10, 15, 30분 또는 끄기 가운데에서 고릅니다.
+- **상태가 바뀌면 알림 보내기:** 승인 대기, 오래 조용함, 응답 완료를 Mac에서는 macOS 알림으로, Windows에서는 알림 센터의 토스트로 알려 줍니다. Windows 토스트는 Windows에 기본으로 들어 있는 PowerShell이 띄우므로 보낸 곳이 "Windows PowerShell"로 표시됩니다.
+- **상태 파일에 작업 제목 포함:** 아래 상태 파일에 작업 제목도 적을지 정합니다. 기본은 꺼져 있습니다.
+
+설정은 `AIWorkMonitor/settings.json`에 저장합니다.
+
+## 다른 앱과 연동
+
+- `open "aiworkmonitor://show?tab=attention"`으로 현황판을 앞으로 가져올 수 있습니다(Mac 앱으로 설치했을 때). `tab`은 `all`, `active`, `attention`, `done` 가운데 하나입니다.
+- Windows에서는 현황판을 한 번 실행하면 현재 사용자의 레지스트리(`HKCU\Software\Classes\aiworkmonitor`)에 `aiworkmonitor://` 주소를 등록합니다. 이후 `start aiworkmonitor://show?tab=attention`처럼 열 수 있습니다. 현황판이 이미 열려 있으면 그 창이 앞으로 나와 해당 탭으로 바뀌고, 닫혀 있으면 새로 열립니다. 저장소 폴더를 옮겼다면 현황판을 한 번 다시 실행하세요. 등록 위치가 새 폴더로 바뀝니다.
+- `AIWorkMonitor/show-request` 파일을 만들면 실행 중인 현황판이 앞으로 나옵니다. 파일 내용에 탭 이름을 적을 수 있습니다.
+- `AIWorkMonitor/state.json`에 건수와 작업별 상태를 기록합니다. 메뉴 막대 위젯 같은 다른 앱이 이 파일을 읽어 쓸 수 있습니다.
 
 ## 데이터 처리
 
@@ -41,6 +116,7 @@ Codex 항목을 클릭하면 앱에서 해당 대화를 엽니다. Claude Code �
 - Codex는 `%USERPROFILE%\.codex` 또는 `CODEX_HOME`의 `sessions`와 `session_index.jsonl`을 읽습니다.
 - Claude Code는 `%USERPROFILE%\.claude` 또는 `CLAUDE_CONFIG_DIR`의 `projects`에서 [로컬 대화 기록](https://code.claude.com/docs/en/how-claude-code-works)을 읽습니다. 제목이 없으면 요청의 첫 부분이 표시됩니다. 종료 기록이 누락되면 응답이 끝난 후에도 진행 중으로 표시될 수 있습니다.
 - Mac에서 기본 기록 경로는 `~/.codex`와 `~/.claude`입니다.
+- 다른 AI 도구의 기록 위치는 [다른 AI 도구](#다른-ai-도구)의 표에 정리했습니다.
 - 삭제 상태는 작업 식별자의 해시값으로만 저장합니다. Windows에서는 `%LOCALAPPDATA%\AIWorkMonitor\hidden.json`, Mac에서는 `~/Library/Application Support/AIWorkMonitor/hidden.json`에 저장됩니다.
 
 현황판은 대화 내용을 별도 파일에 복사하거나 서버로 보내지 않습니다. 전체 창에는 프로젝트명과 대화 제목, 진행 안내가 표시되므로 화면을 공유할 때는 작게 보기를 이용하세요. 각 앱의 기록 형식이 변경되면 상태 표시가 부정확할 수 있습니다.

@@ -1,0 +1,280 @@
+"""Windows features, tested on any platform by standing in for Windows APIs."""
+import base64
+import io
+import json
+import os
+import runpy
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+import claude_hooks
+import monitor_hook
+import opener
+from monitor import HiddenTasks, Settings, Task
+
+KEY = "00000000-0000-0000-0000-000000000002"
+ROOT = Path(__file__).resolve().parent
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+
+
+class HookWindowTest(Base):
+    def test_nearest_ancestor_with_window(self):
+        parents = {10: 9, 9: 8, 8: 7, 7: 1, 1: 0}
+        self.assertEqual(monitor_hook.nearest_window(parents, {7, 8}, 10), 8)
+        self.assertEqual(monitor_hook.nearest_window(parents, {10}, 10), 0)  # The hook itself does not count.
+        self.assertEqual(monitor_hook.nearest_window({5: 6, 6: 5}, set(), 5), 0)  # A loop ends.
+
+    def test_record_keeps_window_and_terminal(self):
+        env = {"WT_SESSION": "f0a1-22", "TERM_PROGRAM": "vscode", "TERMINAL_EMULATOR": "JetBrains-JediTerm"}
+        with patch.object(monitor_hook, "folder", return_value=self.dir), patch.dict(os.environ, env, clear=True), \
+                patch.object(monitor_hook, "tty", return_value=""), \
+                patch.object(monitor_hook, "window_owner", return_value=(4242, "Code - Insiders.exe")), \
+                patch("sys.stdin", io.StringIO(json.dumps({"session_id": KEY, "hook_event_name": "Stop",
+                                                           "prompt": "secret plan"}))):
+            monitor_hook.main()
+        row = json.loads((self.dir / f"{KEY}.json").read_text())
+        self.assertEqual(row["origin"], {"wt": "f0a1-22", "term": "vscode", "jetbrains": "JetBrains-JediTerm",
+                                         "window": "4242", "exe": "Code-Insiders.exe"})
+        self.assertNotIn("secret", json.dumps(row))
+
+    def test_window_lookup_failure_is_silent(self):
+        with patch.object(monitor_hook, "window_owner", side_effect=OSError), \
+                patch.object(monitor_hook, "tty", return_value=""):
+            _, row = monitor_hook.record({"session_id": KEY, "hook_event_name": "Stop"})
+        self.assertNotIn("window", row["origin"])
+        self.assertEqual(monitor_hook.window_owner() if sys.platform != "win32" else (0, ""), (0, ""))
+
+
+class FakeUser:
+    """user32 with two windows: 11 (minimized, titled "other") and 12 (titled "app"), both of pid 4242."""
+
+    def __init__(self, allow_first=True):
+        self.calls, self.allow_first, self.focus_tries = [], allow_first, 0
+
+    def EnumWindows(self, callback, _):
+        for hwnd in (11, 12, 13):
+            callback(hwnd, 0)
+
+    def GetWindowThreadProcessId(self, hwnd, pid):
+        if pid is not None:
+            pid.contents.value = 4242 if hwnd in (11, 12) else 1
+        return 77
+
+    def IsWindowVisible(self, hwnd):
+        return True
+
+    def GetWindow(self, hwnd, kind):
+        return None
+
+    def GetWindowTextLengthW(self, hwnd):
+        return 10
+
+    def GetWindowTextW(self, hwnd, buffer, size):
+        buffer.value = "app - Code" if hwnd == 12 else "other"
+
+    def IsIconic(self, hwnd):
+        return True
+
+    def SetForegroundWindow(self, hwnd):
+        self.focus_tries += 1
+        self.calls.append(("focus", hwnd))
+        return self.allow_first or self.focus_tries > 1
+
+    def __getattr__(self, name):
+        return lambda *args: self.calls.append((name,) + args) or 1
+
+
+class OpenerWindowsTest(Base):
+    def setUp(self):
+        super().setUp()
+        for name, value in (("WINDOWS", True), ("MAC", False)):
+            patcher = patch.object(opener, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.calls = []
+
+    def run_cmd(self, outputs):
+        def run(args, timeout=5):
+            self.calls.append(args)
+            return next((v for k, v in outputs.items() if k in args), "")
+        return run
+
+    def test_orca_comes_first(self):
+        terminals = json.dumps({"result": {"terminals": [{"handle": "t1", "tabId": "tab", "leafId": "leaf"}]}})
+        user = FakeUser()
+        with patch("shutil.which", return_value="C:/orca/orca.cmd"):
+            self.assertTrue(opener.open_session({"orca": "tab:leaf", "window": "4242", "exe": "Orca.exe"}, "",
+                                                self.run_cmd({"list": terminals}), user=user))
+        self.assertEqual(self.calls[-1], ["C:/orca/orca.cmd", "terminal", "switch", "--terminal", "t1"])
+        self.assertFalse(user.calls)
+
+    def test_orca_guess_with_windows_paths(self):
+        terminals = json.dumps({"result": {"terminals": [
+            {"handle": "b", "worktreePath": "C:\\Work\\Repo\\", "title": "✳ 펫", "connected": True,
+             "agentIdentity": "claude"}]}})
+        with patch("shutil.which", return_value="orca"):
+            self.assertTrue(opener.open_session({}, "c:/work/repo/app", self.run_cmd({"list": terminals}),
+                                                title="펫", user=FakeUser()))
+        self.assertIn(["orca", "terminal", "switch", "--terminal", "b"], self.calls)
+
+    def test_raises_recorded_window_titled_with_folder(self):
+        user = FakeUser()
+        with patch.object(opener, "process_name", return_value="WindowsTerminal.exe"), \
+                patch("shutil.which", return_value=None):
+            self.assertTrue(opener.open_session({"window": "4242", "exe": "WindowsTerminal.exe"},
+                                                str(self.dir / "app"), self.run_cmd({}), user=user))
+        self.assertIn(("ShowWindow", 12, 9), user.calls)
+        self.assertEqual([c for c in user.calls if c[0] == "focus"], [("focus", 12)])
+
+    def test_focus_lock_is_lifted_with_alt(self):
+        user = FakeUser(allow_first=False)
+        self.assertTrue(opener.raise_window(11, user))
+        names = [c[0] for c in user.calls]
+        self.assertEqual(names[names.index("keybd_event"):], ["keybd_event", "BringWindowToTop", "focus", "keybd_event"])
+        self.assertIn(("keybd_event", 0x12, 0, 2, 0), user.calls)  # Alt is released again.
+
+    def test_reused_pid_falls_back_to_editor(self):
+        user = FakeUser()
+        with patch.object(opener, "process_name", return_value="notepad.exe"), \
+                patch("shutil.which", return_value="C:/VS Code/bin/code.cmd"), \
+                patch.object(opener, "start") as start:
+            self.assertTrue(opener.open_session({"window": "4242", "exe": "Code.exe"}, str(self.dir),
+                                                self.run_cmd({}), user=user))
+        start.assert_called_once_with(["C:/VS Code/bin/code.cmd", str(self.dir)])
+        self.assertFalse(user.calls)
+
+    def test_editor_cli_guards(self):
+        odd = self.dir / "a&calc"
+        odd.mkdir()
+        with patch("shutil.which", side_effect=lambda name: f"C:/bin/{name}.cmd"), \
+                patch.object(opener, "start") as start:
+            self.assertFalse(opener.win_editor("Code.exe", str(odd)))  # cmd.exe would run calc.
+            self.assertFalse(opener.win_editor("Code.exe", str(self.dir / "missing")))
+            self.assertFalse(opener.win_editor("notepad.exe", str(self.dir)))
+            self.assertTrue(opener.win_editor("pycharm64.exe", str(self.dir)))
+        start.assert_called_once_with(["C:/bin/pycharm.cmd", str(self.dir)])
+
+    def test_nothing_known(self):
+        self.assertFalse(opener.open_session({}, "", self.run_cmd({}), user=FakeUser()))
+        self.assertFalse(opener.open_session({"window": "x1"}, "", self.run_cmd({}), user=FakeUser()))
+
+
+class DashboardWindowsTest(Base):
+    @classmethod
+    def setUpClass(cls):
+        cls.ns = runpy.run_path(str(ROOT / "dashboard.pyw"))
+
+    def patch_globals(self, **values):
+        patcher = patch.dict(self.ns["notify"].__globals__, values)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_toast_text_never_reaches_the_script(self):
+        self.patch_globals(WINDOWS=True, MAC=False)
+        title = "x'); Remove-Item C:\\ -Recurse; ('"
+        with patch("subprocess.Popen") as popen:
+            self.ns["notify"](title, "응답을 마쳤습니다\0")
+        args, kwargs = popen.call_args
+        self.assertEqual(args[0][:2], ["powershell.exe", "-NoProfile"])
+        self.assertNotIn(title, " ".join(args[0]))
+        self.assertEqual((kwargs["env"]["AIWM_TITLE"], kwargs["env"]["AIWM_BODY"]), (title, "응답을 마쳤습니다"))
+        script = base64.b64decode(args[0][args[0].index("-EncodedCommand") + 1]).decode("utf-16-le")
+        self.assertIn("$env:AIWM_TITLE", script)
+        self.assertNotIn("Remove-Item", script)
+        self.assertEqual(kwargs["creationflags"], getattr(__import__("subprocess"), "CREATE_NO_WINDOW", 0))
+
+    def test_requested_tab(self):
+        tab = self.ns["requested_tab"]
+        self.assertEqual(tab(["--todos", "aiworkmonitor://show?tab=attention"]), "attention")
+        self.assertEqual(tab(["aiworkmonitor://show/"]), "")
+        self.assertIsNone(tab(["aiworkmonitor://other?tab=done", "https://show"]))
+
+    def test_url_protocol_registration(self):
+        values = {}
+
+        class Key:
+            def __init__(self, path):
+                self.path = path
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def query(root, path):
+            if path not in values or "" not in values[path]:
+                raise FileNotFoundError(path)
+            return values[path][""]
+
+        reg = SimpleNamespace(HKEY_CURRENT_USER="HKCU", REG_SZ=1, QueryValue=query,
+                              CreateKey=lambda root, path: Key(path),
+                              SetValueEx=lambda key, name, _, kind, value: values.setdefault(key.path, {}).update({name: value}))
+        python = self.dir / "Python Dir" / "python.exe"
+        python.parent.mkdir()
+        python.touch()
+        (python.parent / "pythonw.exe").touch()
+        with patch.dict(sys.modules, {"winreg": reg}), patch.object(sys, "executable", str(python)):
+            self.assertTrue(self.ns["register_url"]())
+            self.assertFalse(self.ns["register_url"]())  # Already right: nothing is written.
+        key = r"Software\Classes\aiworkmonitor"
+        self.assertEqual(values[key], {"": "URL:AI Work Monitor", "URL Protocol": ""})
+        command = values[key + r"\shell\open\command"][""]
+        script = Path(self.ns["register_url"].__globals__["__file__"]).resolve()
+        self.assertEqual(command, f'"{python.parent / "pythonw.exe"}" "{script}" "%1"')
+
+    def test_link_goes_to_running_dashboard(self):
+        request = self.dir / "show-request"
+        self.patch_globals(SHOW_REQUEST=request)
+        user = MagicMock()
+        user.FindWindowW.return_value = 99
+        with patch("ctypes.windll", SimpleNamespace(user32=user), create=True):
+            self.assertTrue(self.ns["hand_over"]("attention"))
+            self.assertEqual(request.read_text(), "attention")
+            user.SetForegroundWindow.assert_called_once_with(99)
+            user.FindWindowW.return_value = 0
+            request.unlink()
+            self.assertFalse(self.ns["hand_over"]("done"))
+        self.assertFalse(request.exists())
+
+    def test_announce_follows_notify_setting(self):
+        sent = []
+        self.patch_globals(notify=lambda title, body: sent.append((title, body)))
+        Dashboard = self.ns["Dashboard"]
+        app = Dashboard.__new__(Dashboard)
+        app.hidden, app.settings = HiddenTasks(self.dir / "hidden.json"), Settings(self.dir / "settings.json")
+        now = __import__("time").time()
+        app.seen = {"claude:" + KEY: "active"}
+        app.announce([Task("claude:" + KEY, state="waiting", project="app", title="t", start=now, last=now)])
+        self.assertEqual(sent, [("app", "승인이나 답변을 기다리고 있습니다")])
+        app.settings.values["notify"] = False
+        app.seen = {"claude:" + KEY: "active"}
+        app.announce([Task("claude:" + KEY, state="waiting", project="app", title="t", start=now, last=now)])
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(app.seen, {"claude:" + KEY: "waiting"})
+
+
+class HookCommandTest(Base):
+    def test_windows_command_uses_console_python_and_forward_slashes(self):
+        script = r"C:\Users\Kim Lee\AppData\Local\AIWorkMonitor\monitor_hook.py"
+        with patch("os.path.exists", side_effect=lambda p: str(p) == r"C:\Program Files\Python313\python.exe"):
+            command = claude_hooks.command(script, r"C:\Program Files\Python313\pythonw.exe", windows=True)
+        self.assertEqual(command, '"C:/Program Files/Python313/python.exe" -I -B '
+                                  '"C:/Users/Kim Lee/AppData/Local/AIWorkMonitor/monitor_hook.py"')
+        self.assertTrue(claude_hooks.command("C:\\h.py", r"C:\Py\python.exe", windows=True).startswith('"C:/Py/python.exe"'))
+        self.assertEqual(claude_hooks.command("/a b/h.py", "/usr/bin/python3", windows=False),
+                         '"/usr/bin/python3" -I -B "/a b/h.py"')
+
+
+if __name__ == "__main__":
+    unittest.main()
