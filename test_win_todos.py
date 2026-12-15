@@ -25,8 +25,23 @@ class TodoTests(unittest.TestCase):
         self.panel = self.app.todos
         self.panel.folder = Path(self.folder.name)
         self.app.tasks = [Task("ai", state="done")]
-        self.app.button_click(SimpleNamespace(x=self.app.px(52), y=self.app.px(75)))
+        self.app.button_click(SimpleNamespace(x=self.app.px(390), y=self.app.px(75)))
         self.assertEqual(self.app.tab, module["TODO_TAB"])
+
+    def test_todo_tab_follows_finished(self):
+        app = self.app
+        for width in (380, 464, 640):
+            app.width = width
+            app.render()
+            tabs = [b for b in app.buttons if b[1] == 58]
+            self.assertEqual(len(tabs), 5)
+            for (left, _, right, _, _), expected in zip(tabs, (0, 1, 2, 3, -1)):
+                event = SimpleNamespace(x=app.px((left+right)/2), y=app.px(78), x_root=0, y_root=0)
+                app.button_click(event)
+                self.assertEqual(app.tab, expected)
+                with patch.object(app.menu, "tk_popup") as popup:
+                    app.tab_menu(event)
+                    self.assertEqual(popup.called, expected == 3)
 
     def test_input_check_reopen_and_edit(self):
         p = self.panel

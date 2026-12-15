@@ -725,17 +725,10 @@ class Dashboard:
             self.text(c, x+35, 30, label, 12, TEAL if on else MUTED, True, "center")
             self.buttons.append((x,14,x+71,46,action))
         self.box(c, 15, 58, w-15, 99, "#E3E9F0", 10)
-        start = 18
-        if self.todos:
-            end = start + min(114, (w-36)*0.25)
-            if self.tab == TODO_TAB:
-                self.box(c,start,61,end,96,PAPER,8,LINE)
-            self.text(c,(start+end)/2,78,"오늘의 할 일",12 if w<440 else 13,TEAL,True,"center")
-            self.buttons.append((start,58,end,99,lambda: self.select(TODO_TAB)))
-            start = end
-        step = (w-18-start)/4
+        todo_width = min(114, (w-36)*0.25) if self.todos else 0
+        step = (w-36-todo_width)/4
         for i, label in enumerate(("전체", "진행 중", "확인 필요", "종료")):
-            x = start + step*i
+            x = 18 + step*i
             if i == self.tab:
                 self.box(c, x, 61, x+step, 96, PAPER, 8, LINE)
             color = (INK,TEAL,AMBER,BLUE)[i] if counts[i] or i == self.tab else MUTED
@@ -752,6 +745,11 @@ class Dashboard:
                 self.text(c, x+step/2, 78, f"{label} {count}", size, color, True, "center")
             self.buttons.append((x,58,x+step,99,lambda index=i: self.select(index)))
         if self.todos:
+            start, end = w-18-todo_width, w-18
+            if self.tab == TODO_TAB:
+                self.box(c,start,61,end,96,PAPER,8,LINE)
+            self.text(c,(start+end)/2,78,"오늘의 할 일",12 if w<440 else 13,TEAL,True,"center")
+            self.buttons.append((start,58,end,99,lambda: self.select(TODO_TAB)))
             if self.tab == TODO_TAB and not self.small:
                 self.listing.place_forget()
                 self.todos.show(w,h)
