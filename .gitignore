@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+*.zip
+*.jsonl
+hidden.json
+todos/
+.env
+.env.*
+.DS_Store

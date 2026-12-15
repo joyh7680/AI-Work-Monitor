@@ -1,0 +1,21 @@
+#!/bin/sh
+# Finder starts the app without a login shell or the user's interactive PATH.
+set -eu
+cd -P "$(dirname "$0")/../Resources"
+
+for python in /Library/Frameworks/Python.framework/Versions/Current/bin/python3 \
+              /opt/homebrew/bin/python3 /usr/local/bin/python3 \
+              /Library/Frameworks/Python.framework/Versions/3.*/bin/python3
+do
+    if [ -x "$python" ] && "$python" -E -s -B -c 'import sys, tkinter; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; then
+        exec "$python" -E -s -B "$PWD/dashboard.pyw"
+    fi
+done
+
+/usr/bin/osascript <<'APPLESCRIPT'
+display alert "Python 설치가 필요합니다" message "AI 작업 현황을 실행하려면 Python 3.11 이상과 Tkinter가 필요합니다. Python 공식 사이트의 macOS 설치 패키지를 설치한 뒤 다시 열어 주세요." buttons {"닫기", "Python 다운로드 페이지"} default button "닫기"
+if button returned of result is "Python 다운로드 페이지" then
+    open location "https://www.python.org/downloads/macos/"
+end if
+APPLESCRIPT
+exit 1
