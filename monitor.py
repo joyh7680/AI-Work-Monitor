@@ -17,6 +17,7 @@ DATA_ROOT = (Path.home() / "Library" / "Application Support" if sys.platform == 
              else Path(os.environ.get("LOCALAPPDATA") or Path.home()))
 APP_DATA = DATA_ROOT / "AIWorkMonitor"
 PREFERENCES = APP_DATA / "hidden.json"
+PINS = APP_DATA / "pinned.json"
 SETTINGS = APP_DATA / "settings.json"
 HOOK_STATES = APP_DATA / "hooks"
 STALE = 300
@@ -314,6 +315,39 @@ class HiddenTasks:
         self.save([batch for batch in self.history if key not in batch])
 
 
+class PinnedTasks:
+    """Tasks the user keeps at the top of the list: task key -> time it was pinned."""
+    def __init__(self, path=PINS):
+        self.path = path
+        self.times = {}
+        try:
+            saved = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            saved = {}
+        if isinstance(saved, dict):
+            self.times = {k: float(v) for k, v in saved.items()
+                          if isinstance(k, str) and k and isinstance(v, (int, float)) and not isinstance(v, bool)}
+        self.keys = frozenset(self.times)
+
+    def __contains__(self, key):
+        return key in self.keys
+
+    def order(self, key):
+        """Pinned tasks first, the earliest pinned on top; others keep their own order."""
+        return (0, self.times[key]) if key in self.keys else (1, 0)
+
+    def toggle(self, key):
+        times = dict(self.times)
+        if times.pop(key, None) is None:
+            times[key] = time.time()
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        temp = self.path.with_suffix(".tmp")
+        temp.write_text(json.dumps(times), encoding="utf-8")
+        temp.replace(self.path)
+        self.times = times
+        self.keys = frozenset(times)  # Replaced whole, so the reading thread never sees a half change.
+
+
 class Settings:
     """User choices that change how tasks are judged and shown."""
     DEFAULTS = {"stale_minutes": 5, "notify": True, "export_titles": False, "pet": True,
@@ -419,7 +453,7 @@ class HookStates:
 
 
 class Monitor:
-    def __init__(self, home=HOME, claude_home=CLAUDE_HOME, hooks=None, sources=None):
+    def __init__(self, home=HOME, claude_home=CLAUDE_HOME, hooks=None, sources=None, pins=None):
         self.root = home / "sessions"
         self.claude_root = claude_home / "projects"
         self.index = home / "session_index.jsonl"
@@ -429,6 +463,8 @@ class Monitor:
         self.hooks = hooks if hooks is not None else HookStates()
         # Other AI tools (sources.Sources); the dashboard turns them on, tests leave them off.
         self.sources = sources
+        # PinnedTasks: pinned conversations stay listed after a day without new records.
+        self.pins = pins
 
     def refresh_titles(self):
         stat = self.index.stat()
@@ -460,13 +496,15 @@ class Monitor:
         tasks = []
         now = time.time()
         hooks = self.hooks.load()
+        pinned = self.pins.keys if self.pins else frozenset()
         sources = ((p, Reader) for p in self.root.rglob("rollout-*.jsonl") if THREAD.fullmatch(p.stem[-36:]))
         claude = ((p, ClaudeReader) for p in self.claude_root.glob("*/*.jsonl") if THREAD.fullmatch(p.stem))
         for path, reader_type in itertools.chain(sources, claude):
             reader = self.readers.get(path)
             try:
                 stat = path.stat()
-                if reader is None and stat.st_mtime < now - DAY:
+                key = "claude:" + path.stem if reader_type is ClaudeReader else path.stem[-36:]
+                if reader is None and stat.st_mtime < now - DAY and key not in pinned:
                     continue  # Untouched for a day: nothing in it would be shown.
                 reader = reader or reader_type(path)
                 reader.update(path, stat)
@@ -481,7 +519,7 @@ class Monitor:
             t = replace(reader.task, waiting=reader.task.waiting.copy(), running=dict(reader.task.running))
             if t.claude:
                 HookStates.apply(t, hooks.get(t.key.removeprefix("claude:")))
-            if now - t.last > DAY:
+            if now - t.last > DAY and t.key not in pinned:
                 continue
             t.title = t.title or self.titles.get(t.key) or t.project or "새 작업"
             tasks.append(t)

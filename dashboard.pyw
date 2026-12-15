@@ -16,7 +16,7 @@ from urllib.parse import parse_qs, urlsplit
 import claude_hooks
 import macwindow
 import opener
-from monitor import APP_DATA, STALE_CHOICES, HiddenTasks, Monitor, Settings, THREAD
+from monitor import APP_DATA, STALE_CHOICES, HiddenTasks, Monitor, PinnedTasks, Settings, THREAD
 from sources import LABELS as SOURCES, Sources
 
 TITLE = "AI 작업 현황 | Codex · Claude Code"
@@ -148,8 +148,8 @@ def elapsed(seconds):
     return f"{minutes}분 {seconds:02}초" if minutes else f"{seconds}초"
 
 
-def watch(results, stop):
-    monitor = Monitor(sources=Sources())
+def watch(results, stop, pins=None):
+    monitor = Monitor(sources=Sources(), pins=pins)
     while not stop.is_set():
         try:
             tasks, warning = monitor.poll()
@@ -172,6 +172,7 @@ class Dashboard:
         self.hover = None
         self.tasks = []
         self.hidden = HiddenTasks()
+        self.pins = PinnedTasks()  # Tasks kept at the top of the list; self.pinned is the window.
         self.settings = Settings()
         self.seen = None
         self.exported = None
@@ -188,6 +189,7 @@ class Dashboard:
         self.fonts = {}
         self.buttons = []
         self.cards = []
+        self.pin_spots = []
         root.title(TITLE)
         root.configure(bg=BG)
         root.attributes("-topmost", True)
@@ -239,7 +241,7 @@ class Dashboard:
         self.claim_instance()
         if self.settings["pet"] or MENU:
             self.toggle_pet(True)
-        threading.Thread(target=watch, args=(self.results, self.stop), daemon=True).start()
+        threading.Thread(target=watch, args=(self.results, self.stop, self.pins), daemon=True).start()
         self.tick()
 
     def close(self):
@@ -436,7 +438,7 @@ class Dashboard:
         if self.pet and MENU:
             self.pet.tasks(self.summary(current), [
                 {"key": key, "title": (task.project or task.title or "")[:40], "state": LABELS[state][0]}
-                for key, (state, task) in sorted(current.items(), key=lambda kv: (GROUP[kv[1][0]], -kv[1][1].last))
+                for key, (state, task) in sorted(current.items(), key=lambda kv: (self.pins.order(kv[0]), GROUP[kv[1][0]], -kv[1][1].last))
                 if GROUP[state] < 3])
         if self.pet:
             states = [s for s, _ in current.values()]
@@ -451,7 +453,7 @@ class Dashboard:
             state = self.status(t, now)
             row = {"id": t.key, "source": t.kind, "project": t.project,
                    "status": state, "group": ("", "active", "attention", "done")[GROUP[state]],
-                   "since": round(t.start), "last": round(t.last)}
+                   "since": round(t.start), "last": round(t.last), "pinned": t.key in self.pins}
             if self.settings["export_titles"]:
                 row["title"] = t.title
             rows.append(row)
@@ -580,8 +582,24 @@ class Dashboard:
             parts.append(f"확인 필요 {counts[2]}")
         return " · ".join(parts)
 
+    def pin_at(self, e):
+        x, y = e.x/self.scale, e.y/self.scale
+        return next((key for left,top,right,bottom,key in self.pin_spots if left <= x <= right and top <= y <= bottom), None)
+
     def card_click(self, e):
-        self.open_task(self.card_at(e))
+        pin = self.pin_at(e)
+        if pin:
+            self.toggle_task_pin(pin)
+        else:
+            self.open_task(self.card_at(e))
+
+    def toggle_task_pin(self, key):
+        try:
+            self.pins.toggle(key)
+        except OSError:
+            messagebox.showerror(TITLE, "고정 상태를 저장하지 못했습니다.", parent=self.root)
+            return
+        self.render()
 
     def open_task(self, key):
         if key and key.startswith("claude:"):
@@ -644,6 +662,8 @@ class Dashboard:
         if task is None:
             return
         self.menu.delete(0, "end")
+        self.menu.add_command(label="고정 해제" if task.key in self.pins else "위에 고정",
+                              command=lambda: self.toggle_task_pin(task.key))
         self.menu.add_command(label="목록에서 삭제", command=lambda: self.change_hidden([task]))
         if task.claude:
             self.menu.add_command(label="이어서 작업할 명령 복사", command=lambda: self.copy_resume(task.key))
@@ -733,7 +753,8 @@ class Dashboard:
         self.buttons.clear()
         rows = [(task, self.status(task, now)) for task in self.tasks if task.fingerprint not in self.hidden.entries]
         self.finished = [t for t,s in rows if GROUP[s] == 3]
-        rows.sort(key=lambda pair: (GROUP[pair[1]], -pair[0].start if pair[1]=="active" else -pair[0].last))
+        rows.sort(key=lambda pair: (self.pins.order(pair[0].key), GROUP[pair[1]],
+                                    -pair[0].start if pair[1]=="active" else -pair[0].last))
         counts = [len(rows)] + [sum(GROUP[s] == i for _,s in rows) for i in (1,2,3)]
         self.box(c, 16, 14, 48, 46, "#103E43", 9)
         for i, bar in enumerate((8, 18, 12)):
@@ -806,6 +827,7 @@ class Dashboard:
         c, w = self.listing, self.width
         c.delete("all")
         self.cards.clear()
+        self.pin_spots.clear()
         if not rows:
             msg = ("최근 24시간 내 작업이 없습니다.", "진행 중인 작업이 없습니다.",
                    "확인이 필요한 작업이 없습니다.", "최근에 종료된 작업이 없습니다.")[self.tab]
@@ -832,18 +854,27 @@ class Dashboard:
             top = (height-thumb)*self.offset/(total-height)
             self.box(c,w-9,top,w-5,top+thumb,"#B3C0CF",2)
 
+    def draw_pin(self, c, x, y, on, hover):
+        """A push pin: round head over a short needle, filled when the task is pinned."""
+        color = TEAL if on else ("#8798AB" if hover else "#C3CEDA")
+        c.create_line(*map(self.px, (x, y+1, x, y+8)), fill=color, width=self.px(2))
+        c.create_oval(*map(self.px, (x-5, y-7, x+5, y+3)), fill=color if on else PAPER,
+                      outline=color, width=self.px(1.5))
+
     def draw_card(self, c, task, state, now, y, bottom):
         w = self.width
         label, color, tint = LABELS[state]
         new = state=="done" and task.key in self.flash
         highlight = self.hover == task.key or new
         self.box(c,15,y+1,w-15,bottom-1,"#F9FCFF" if highlight else PAPER,12,color if highlight else LINE)
+        pinned = task.key in self.pins
+        if pinned:
+            self.box(c,17,y+14,21,bottom-14,TEAL,2)
         self.box(c,29,y+13,105,y+36,tint,7)
         self.text(c,67,y+24,label,12,color,True,"center")
         source, tone = SOURCES.get(task.kind, (task.kind, MUTED))
         x = 115 + self.typeface(12, True).measure(source) / self.scale + 10
         self.text(c,115,y+24,source,12,tone,True)
-        self.text(c,x,y+24,task.project,12,MUTED,width=max(0,w-x-143))
         if state == "active":
             stamp = elapsed(now-task.start) + " 경과"
         elif state == "running":
@@ -853,6 +884,11 @@ class Dashboard:
         else:
             fmt = "%H:%M" if time.localtime(now)[:3] == time.localtime(task.last)[:3] else "어제 %H:%M"
             stamp = "방금 완료" if new else time.strftime(fmt, time.localtime(task.last))
+        # The pin sits just left of the time, so the project name gives way at narrow widths.
+        pin = w - 30 - self.typeface(12, new).measure(stamp) / self.scale - 16
+        self.text(c,x,y+24,task.project,12,MUTED,width=max(0,pin-x-14))
+        self.draw_pin(c, pin, y+24, pinned, self.hover == task.key)
+        self.pin_spots.append((pin-11, y+12, pin+11, y+36, task.key))
         self.text(c,w-30,y+24,stamp,12,color if new else MUTED,new,"e")
         self.text(c,30,y+55,task.title,16,INK,True,width=w-90)
         self.text(c,w-30,y+54,"›",21,color if highlight else "#8798AB",False,"e")
