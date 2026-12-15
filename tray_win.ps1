@@ -45,18 +45,28 @@ function Send-Word([string]$line) {
     try { $script:writer.WriteLine($line) } catch { }
 }
 
+function Test-DarkTheme {
+    try {
+        $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
+        return (Get-ItemProperty -Path $key -Name SystemUsesLightTheme -ErrorAction Stop).SystemUsesLightTheme -eq 0
+    } catch { return $true }
+}
+
 function New-TrayIcon {
-    # The dashboard's logo: three teal bars on a dark green square.
-    $bitmap = New-Object System.Drawing.Bitmap 16, 16
+    # The same checklist symbol as the macOS menu bar icon: two rows of a dot and a line,
+    # white on a dark taskbar and black on a light one. Drawn at 32 px for high-DPI screens.
+    $bitmap = New-Object System.Drawing.Bitmap 32, 32
     $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
-    $graphics.Clear([System.Drawing.ColorTranslator]::FromHtml('#103E43'))
-    $brush = New-Object System.Drawing.SolidBrush ([System.Drawing.ColorTranslator]::FromHtml('#63E2C4'))
-    $x = 3
-    foreach ($height in 4, 10, 7) {
-        $graphics.FillRectangle($brush, $x, 8 - [int][Math]::Floor($height / 2), 2, $height)
-        $x += 4
+    $graphics.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+    $graphics.Clear([System.Drawing.Color]::Transparent)
+    $color = if (Test-DarkTheme) { [System.Drawing.Color]::White } else { [System.Drawing.Color]::Black }
+    $pen = New-Object System.Drawing.Pen $color, 3
+    $pen.StartCap = $pen.EndCap = [System.Drawing.Drawing2D.LineCap]::Round
+    foreach ($y in 9, 22) {
+        $graphics.DrawEllipse($pen, 4, $y - 3, 6, 6)
+        $graphics.DrawLine($pen, 15, $y, 28, $y)
     }
-    $brush.Dispose()
+    $pen.Dispose()
     $graphics.Dispose()
     [System.Drawing.Icon]::FromHandle($bitmap.GetHicon())
 }
@@ -230,7 +240,12 @@ $script:notify.Text = 'AI Work Monitor'
 $script:notify.ContextMenuStrip = $script:menu
 $script:notify.add_MouseClick({
     param($sender, $e)
-    if ($e.Button -eq [System.Windows.Forms.MouseButtons]::Left) { Send-Word 'dashboard' }
+    # A left click opens the same menu as a right click, like the macOS menu bar icon.
+    if ($e.Button -eq [System.Windows.Forms.MouseButtons]::Left) {
+        $show = [System.Windows.Forms.NotifyIcon].GetMethod('ShowContextMenu',
+            [System.Reflection.BindingFlags]'Instance, NonPublic')
+        if ($show) { $show.Invoke($script:notify, $null) }
+    }
 })
 
 # Read stdin without blocking the message loop: a pending ReadLineAsync is checked by a
