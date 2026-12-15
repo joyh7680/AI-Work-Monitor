@@ -24,7 +24,6 @@ MAC = sys.platform == "darwin"
 WINDOWS = sys.platform == "win32"
 MENU = MAC or WINDOWS  # A menu bar or tray icon carries the pet's controls and the task list.
 TODO_TAB = -1
-UNDO_KEY = "⌘Z" if MAC else "Ctrl+Z"
 BG, PAPER, INK, MUTED = "#F1F4F8", "#FFFFFF", "#172439", "#5C6C80"
 LINE, TEAL, AMBER, BLUE = "#DDE5ED", "#007968", "#A64E0E", "#285AB1"
 LABELS = {
@@ -685,8 +684,6 @@ class Dashboard:
         self.show_menu(e)
 
     def show_menu(self, e):
-        if self.hidden.last_hidden(self.tasks):
-            self.menu.add_command(label="삭제 실행 취소", accelerator="Command-Z" if MAC else UNDO_KEY, command=self.undo_hidden)
         try:
             self.menu.tk_popup(e.x_root, e.y_root)
         finally:
@@ -696,9 +693,6 @@ class Dashboard:
         if self.tab == TODO_TAB and not self.small:
             self.todos.undo()
             return
-        self.undo_hidden()
-
-    def undo_hidden(self):
         task = self.hidden.last_hidden(self.tasks)
         if task:
             self.change_hidden([task], restore=True)
@@ -814,12 +808,7 @@ class Dashboard:
         update = time.strftime("%H:%M:%S", time.localtime(self.checked))
         footer = self.warning or ("기록을 읽고 있습니다." if self.loading else f"최근 24시간  ·  {update} 갱신")
         self.text(c, 17, h-20, footer, 12, AMBER if self.warning else MUTED, width=w-146)
-        if self.hidden.last_hidden(self.tasks):
-            self.box(c,w-144,h-34,w-15,h-6,"#E3ECFF",7)
-            self.text(c,w-80,h-20,"삭제 취소  " + UNDO_KEY,12,BLUE,True,"center")
-            self.buttons.append((w-144,h-34,w-15,h-6,self.undo))
-        else:
-            self.text(c, w-17, h-20, "우클릭으로 목록 삭제", 12, MUTED, anchor="e")
+        self.text(c, w-17, h-20, "우클릭으로 목록 삭제", 12, MUTED, anchor="e")
 
     def draw_rows(self, rows, height, now):
         c, w = self.listing, self.width

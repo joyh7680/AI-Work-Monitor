@@ -25,6 +25,7 @@ class FinishedMenuTest(unittest.TestCase):
             (folder / "settings.json").write_text(json.dumps({"pet": False, "notify": False}))
             with patch.dict(dashboard["Dashboard"].__init__.__globals__, {
                     "HiddenTasks": lambda: HiddenTasks(path), "Settings": lambda: Settings(folder / "settings.json"),
+                    "PinnedTasks": lambda: PinnedTasks(folder / "pinned.json"),
                     "APP_DATA": folder, "PID_FILE": folder / "pid", "SHOW_REQUEST": folder / "show",
                     "STATE_FILE": folder / "state.json"}):
                 app = dashboard["Dashboard"](root)
@@ -51,6 +52,13 @@ class FinishedMenuTest(unittest.TestCase):
                 self.assertEqual(app.finished, [late])
                 self.assertFalse(app.flash)
                 self.assertEqual(app.hidden.entries, {t.fingerprint for t in tasks + [previous]})
+                self.assertNotIn(app.undo, [button[4] for button in app.buttons])
+                labels = [app.canvas.itemcget(i, "text") for i in app.canvas.find_all() if app.canvas.type(i) == "text"]
+                self.assertIn("우클릭으로 목록 삭제", labels)
+                top, bottom, _ = app.cards[0]
+                app.card_menu(SimpleNamespace(x=app.px(50), y=app.px((top+bottom)/2), x_root=0, y_root=0))
+                self.assertEqual([app.menu.entrycget(i, "label") for i in range(app.menu.index("end")+1)],
+                                 ["위에 고정", "목록에서 삭제"])
                 app.hidden = HiddenTasks(path)
                 app.undo()
                 self.assertEqual(app.hidden.entries, {previous.fingerprint})
@@ -60,7 +68,8 @@ class FinishedMenuTest(unittest.TestCase):
                 app.menu.invoke(0)
                 app.tab_menu(event)
                 self.assertEqual(app.menu.entrycget(0, "state"), "disabled")
-                app.menu.invoke(1)
+                self.assertEqual(app.menu.index("end"), 0)
+                app.undo()
                 self.assertEqual(len(app.finished), 44)
                 app.undo()
                 self.assertFalse(app.hidden.entries)
