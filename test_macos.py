@@ -85,6 +85,7 @@ class MacTest(unittest.TestCase):
         view = Mock()
         key = "00000000-0000-0000-0000-000000000001"
         view.card_at.return_value = key
+        view.pin_at.return_value = None
         view.open_task.side_effect = lambda k: dashboard["Dashboard"].open_task(view, k)
         with patch("subprocess.run") as launch:
             dashboard["Dashboard"].card_click(view, None)

@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from monitor import HiddenTasks, Settings, Task
+from monitor import HiddenTasks, PinnedTasks, Settings, Task
 
 
 class FinishedMenuTest(unittest.TestCase):
@@ -64,3 +64,98 @@ class FinishedMenuTest(unittest.TestCase):
                 self.assertEqual(len(app.finished), 44)
                 app.undo()
                 self.assertFalse(app.hidden.entries)
+
+
+class PinTaskTest(unittest.TestCase):
+    def make(self):
+        dashboard = runpy.run_path(str(Path(__file__).with_name("dashboard.pyw")))
+        root = tk.Tk()
+        root.withdraw()
+        self.addCleanup(root.destroy)
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.folder = folder = Path(temp.name)
+        (folder / "settings.json").write_text(json.dumps({"pet": False, "notify": False}))
+        with patch("threading.Thread.start"), patch.dict(dashboard["Dashboard"].__init__.__globals__, {
+                "HiddenTasks": lambda: HiddenTasks(folder / "hidden.json"),
+                "PinnedTasks": lambda: PinnedTasks(folder / "pinned.json"),
+                "Settings": lambda: Settings(folder / "settings.json"), "MENU": False,
+                "APP_DATA": folder, "PID_FILE": folder / "pid", "SHOW_REQUEST": folder / "show",
+                "STATE_FILE": folder / "state.json"}):
+            app = dashboard["Dashboard"](root)
+        self.globals = dashboard["Dashboard"].__init__.__globals__
+        app.loading = False
+        now = time.time()
+        app.tasks = [Task("claude:a", project="긴 프로젝트 이름" * 4, title="새 작업", state="done", last=now - 60),
+                     Task("b", project="p", title="진행", state="active", start=now - 45000, last=now),
+                     Task("c", project="p", title="질문", state="active", waiting={"q"}, last=now - 30)]
+        return app
+
+    def keys(self, app):
+        app.render()
+        return [key for _, _, key in sorted(app.cards)]
+
+    def test_pinned_first_in_every_tab(self):
+        app = self.make()
+        self.assertEqual(self.keys(app), ["b", "c", "claude:a"])
+        app.toggle_task_pin("claude:a")
+        app.toggle_task_pin("c")
+        self.assertEqual(self.keys(app), ["claude:a", "c", "b"])
+        app.select(3)
+        self.assertEqual(self.keys(app), ["claude:a"])
+        app.select(2)
+        self.assertEqual(self.keys(app), ["c"])
+        app.select(0)
+        # A pinned task whose conversation is gone leaves no card, but the pin is kept.
+        app.tasks = [t for t in app.tasks if t.key != "claude:a"]
+        self.assertEqual(self.keys(app), ["c", "b"])
+        self.assertIn("claude:a", PinnedTasks(self.folder / "pinned.json"))
+
+    def test_menu_click_and_layout(self):
+        app = self.make()
+        app.render()
+        top, bottom, key = sorted(app.cards)[0]
+        event = SimpleNamespace(x=app.px(200), y=app.px(top + 50), x_root=0, y_root=0)
+        with patch.object(app.menu, "tk_popup"):
+            app.card_menu(event)
+            self.assertEqual(app.menu.entrycget(0, "label"), "위에 고정")
+            app.menu.invoke(0)
+            self.assertIn(key, app.pins)
+            app.card_menu(event)
+            self.assertEqual(app.menu.entrycget(0, "label"), "고정 해제")
+            app.menu.invoke(0)
+        self.assertNotIn(key, app.pins)
+        with patch.object(app, "open_task") as open_task:
+            for width in (380, 464):
+                app.width = width
+                for index in range(3):
+                    app.render()
+                    left, ptop, right, pbottom, pkey = app.pin_spots[index]
+                    click = SimpleNamespace(x=app.px((left + right) / 2), y=app.px((ptop + pbottom) / 2))
+                    app.card_click(click)
+                    self.assertIn(pkey, app.pins)
+                    left, ptop, right, pbottom, _ = next(s for s in app.pin_spots if s[4] == pkey)
+                    app.card_click(SimpleNamespace(x=app.px((left + right) / 2), y=app.px((ptop + pbottom) / 2)))
+                    self.assertNotIn(pkey, app.pins)
+                    open_task.assert_not_called()
+                # No text on a card's top row reaches into the pin.
+                app.render()
+                for left, ptop, right, pbottom, _ in app.pin_spots:
+                    for item in app.listing.find_overlapping(*map(app.px, (left, ptop, right, pbottom))):
+                        if app.listing.type(item) == "text":
+                            x1, _, x2, _ = app.listing.bbox(item)
+                            self.assertTrue(x2 <= app.px(left) + 2 or x1 >= app.px(right) - 2,
+                                            (width, app.listing.itemcget(item, "text")))
+            app.card_click(SimpleNamespace(x=app.px(60), y=app.px(ptop + 40)))
+            open_task.assert_called_once()
+        app.small = True
+        app.render()
+        self.assertFalse(app.listing.place_info())
+
+    def test_export_marks_pinned(self):
+        app = self.make()
+        app.toggle_task_pin("b")
+        with patch.dict(self.globals, {"APP_DATA": self.folder, "STATE_FILE": self.folder / "state.json"}):
+            app.export()
+        rows = json.loads((self.folder / "state.json").read_text())["tasks"]
+        self.assertEqual({r["id"]: r["pinned"] for r in rows}, {"b": True, "c": False, "claude:a": False})
