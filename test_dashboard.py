@@ -31,9 +31,10 @@ class FinishedMenuTest(unittest.TestCase):
                                  Task("waiting", state="active", waiting={"question"}, last=now)]
             app.flash = {"1": now + 60}
             app.render()
-            event = SimpleNamespace(x=app.px(390), y=app.px(78), x_root=0, y_root=0)
+            left, _, right, _ = app.finished_bounds
+            event = SimpleNamespace(x=app.px((left+right)/2), y=app.px(78), x_root=0, y_root=0)
             with patch.object(app.menu, "tk_popup") as popup:
-                app.tab_menu(SimpleNamespace(x=app.px(270), y=event.y))
+                app.tab_menu(SimpleNamespace(x=app.px(left-25), y=event.y))
                 popup.assert_not_called()
                 app.tab_menu(event)
                 popup.assert_called_once()
