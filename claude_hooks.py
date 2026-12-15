@@ -4,9 +4,10 @@ Only entries whose command runs monitor_hook.py are touched. Other hooks, such a
 those of Orca or a desktop pet, stay exactly as they are.
 """
 import json
+import os
 import shutil
 import sys
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from monitor import APP_DATA, CLAUDE_HOME
 
@@ -31,8 +32,21 @@ def settings_path(claude_home=CLAUDE_HOME):
     return claude_home / "settings.json"
 
 
-def command(script=TARGET, python=None):
-    return f'"{python or sys.executable}" -I -B "{script}"'
+def command(script=TARGET, python=None, windows=sys.platform == "win32"):
+    """The hook's command line.
+
+    On Windows the dashboard runs under pythonw.exe, which may start without standard
+    streams, so the hook uses python.exe beside it to read the event from stdin. Paths
+    get forward slashes, which both cmd.exe and Git Bash accept inside double quotes,
+    while a backslash could be read as an escape.
+    """
+    python = str(python or sys.executable)
+    if not windows:
+        return f'"{python}" -I -B "{script}"'
+    exe = PureWindowsPath(python)
+    if exe.name.lower() == "pythonw.exe" and os.path.exists(exe.with_name("python.exe")):
+        exe = exe.with_name("python.exe")
+    return f'"{exe.as_posix()}" -I -B "{PureWindowsPath(script).as_posix()}"'
 
 
 def read(path):

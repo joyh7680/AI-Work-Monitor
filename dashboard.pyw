@@ -1,4 +1,5 @@
 """Codex and Claude Code task monitor for Windows and macOS."""
+import base64
 import json
 import os
 import queue
@@ -9,6 +10,7 @@ import time
 import tkinter as tk
 from tkinter import font, messagebox
 from functools import lru_cache
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import claude_hooks
@@ -18,6 +20,7 @@ from monitor import APP_DATA, STALE_CHOICES, HiddenTasks, Monitor, Settings, THR
 TITLE = "AI 작업 현황 | Codex · Claude Code"
 MAC = sys.platform == "darwin"
 WINDOWS = sys.platform == "win32"
+MENU = MAC or WINDOWS  # A menu bar or tray icon carries the pet's controls and the task list.
 TODO_TAB = -1
 UNDO_KEY = "⌘Z" if MAC else "Ctrl+Z"
 BG, PAPER, INK, MUTED = "#F1F4F8", "#FFFFFF", "#172439", "#5C6C80"
@@ -41,8 +44,35 @@ TOOLS = {"Bash": "명령을 실행하고 있습니다", "Agent": "하위 에이�
          "exec_command": "명령을 실행하고 있습니다"}
 
 
+URL_KEY = r"Software\Classes\aiworkmonitor"
+# Windows toast from the PowerShell that ships with Windows, under PowerShell's own app ID.
+# The text arrives in environment variables, so nothing in it is ever read as script.
+TOAST = r"""
+[void][Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime]
+$type = [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]
+$xml = $type::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02)
+$lines = $xml.GetElementsByTagName('text')
+[void]$lines.Item(0).AppendChild($xml.CreateTextNode($env:AIWM_TITLE))
+[void]$lines.Item(1).AppendChild($xml.CreateTextNode($env:AIWM_BODY))
+$toast = [Windows.UI.Notifications.ToastNotification, Windows.UI.Notifications, ContentType = WindowsRuntime]::new($xml)
+$type::CreateToastNotifier('{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe').Show($toast)
+"""
+
+
 def notify(title, body):
-    """Show a macOS notification without waiting for it."""
+    """Show a macOS notification or a Windows toast without waiting for it."""
+    if WINDOWS:
+        clean = lambda text: str(text).replace("\0", "")[:200]
+        env = {**os.environ, "AIWM_TITLE": clean(title), "AIWM_BODY": clean(body)}
+        script = base64.b64encode(TOAST.encode("utf-16-le")).decode("ascii")
+        try:
+            subprocess.Popen(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                              "-WindowStyle", "Hidden", "-EncodedCommand", script], env=env,
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except OSError:
+            pass
+        return
     if not MAC:
         return
     quote = lambda text: '"' + str(text).replace("\\", "\\\\").replace('"', '\\"') + '"'
@@ -52,6 +82,60 @@ def notify(title, body):
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except OSError:
         pass
+
+
+def requested_tab(args):
+    """The tab an aiworkmonitor://show?tab=... link asks for: "" without a tab, None without a link."""
+    for url in args:
+        parts = urlsplit(str(url))
+        if parts.scheme == "aiworkmonitor" and (parts.netloc or parts.path.strip("/")) == "show":
+            return parse_qs(parts.query).get("tab", [""])[0]
+    return None
+
+
+def register_url():
+    """Let other apps open aiworkmonitor:// links on Windows, for the current user only.
+
+    The key is rewritten only when missing or pointing elsewhere, for example after the
+    folder moved. pythonw.exe runs the dashboard without a console window.
+    """
+    import winreg
+    python = Path(sys.executable)
+    if python.with_name("pythonw.exe").exists():
+        python = python.with_name("pythonw.exe")
+    command = f'"{python}" "{Path(__file__).resolve()}" "%1"'
+    try:
+        if winreg.QueryValue(winreg.HKEY_CURRENT_USER, URL_KEY + r"\shell\open\command") == command:
+            return False
+    except OSError:
+        pass
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, URL_KEY) as key:
+        winreg.SetValueEx(key, "", 0, winreg.REG_SZ, "URL:AI Work Monitor")
+        winreg.SetValueEx(key, "URL Protocol", 0, winreg.REG_SZ, "")
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, URL_KEY + r"\shell\open\command") as key:
+        winreg.SetValueEx(key, "", 0, winreg.REG_SZ, command)
+    return True
+
+
+def hand_over(tab):
+    """On Windows, pass a link to the dashboard that is already open; True if there is one.
+
+    The running dashboard reads SHOW_REQUEST within a second and switches to the tab;
+    this process, which Windows let take the foreground, raises its window meanwhile.
+    """
+    import ctypes
+    user = ctypes.windll.user32
+    existing = user.FindWindowW("TkTopLevel", TITLE)
+    if not existing:
+        return False
+    if tab is not None:
+        try:
+            SHOW_REQUEST.write_text(tab, encoding="utf-8")
+        except OSError:
+            pass
+    user.ShowWindow(existing, 9)  # SW_RESTORE
+    user.SetForegroundWindow(existing)
+    return True
 
 
 def elapsed(seconds):
@@ -145,7 +229,7 @@ class Dashboard:
             root.bind("<Command-comma>", lambda e: self.settings_menu(None))
         root.protocol("WM_DELETE_WINDOW", self.close)
         self.claim_instance()
-        if self.settings["pet"] or MAC:
+        if self.settings["pet"] or MENU:
             self.toggle_pet(True)
         threading.Thread(target=watch, args=(self.results, self.stop), daemon=True).start()
         self.tick()
@@ -183,11 +267,9 @@ class Dashboard:
 
     def open_url(self, *urls):
         """Handle aiworkmonitor://show?tab=attention from other apps."""
-        for url in urls:
-            parts = urlsplit(str(url))
-            if parts.scheme == "aiworkmonitor" and (parts.netloc or parts.path.strip("/")) == "show":
-                tab = parse_qs(parts.query).get("tab", [""])[0]
-                self.bring_front(TABS.get(tab))
+        tab = requested_tab(urls)
+        if tab is not None:
+            self.bring_front(TABS.get(tab))
 
     def check_show_request(self):
         try:
@@ -209,7 +291,7 @@ class Dashboard:
         menu.add_cascade(label="오래 조용하면 확인 필요로 표시", menu=stale)
         for key, label in (("notify", "상태가 바뀌면 알림 보내기"), ("pet", "바탕화면 펫 보이기"),
                            ("export_titles", "상태 파일에 작업 제목 포함")):
-            if key == "notify" and not MAC:
+            if key == "notify" and not MENU:
                 continue
             var = tk.BooleanVar(value=self.settings[key])
             setattr(self, "var_" + key, var)
@@ -251,10 +333,10 @@ class Dashboard:
         messagebox.showinfo(TITLE, "훅을 연결했습니다." if on else "훅 연결을 해제했습니다.", parent=self.root)
 
     def toggle_pet(self, on):
-        if MAC and self.pet:
-            self.pet.show(on)  # The menu bar icon stays; only the pet hides.
+        if MENU and self.pet:
+            self.pet.show(on)  # The menu bar or tray icon stays; only the pet hides.
             return
-        if (on or MAC) and not self.pet:
+        if (on or MENU) and not self.pet:
             from pet import Pet
             config = {"size": self.settings["pet_size"], "bubbles": self.settings["pet_bubbles"],
                       "visible": bool(self.settings["pet"])}
@@ -268,7 +350,7 @@ class Dashboard:
             self.pet = None
 
     def pet_command(self, word, argument):
-        """A choice from the menu bar icon (macOS)."""
+        """A choice from the menu bar icon (macOS) or the tray icon (Windows)."""
         if word == "dashboard":
             self.bring_front()
         elif word == "settings":
@@ -322,7 +404,7 @@ class Dashboard:
                 if self.pet:
                     self.pet.say(f"{name}\n{message}", alert=state != "done", done=state == "done")
         self.seen = {key: state for key, (state, _) in current.items()}
-        if self.pet and MAC:
+        if self.pet and MENU:
             self.pet.tasks(self.summary(current), [
                 {"key": key, "title": (task.project or task.title or "")[:40], "state": LABELS[state][0]}
                 for key, (state, task) in sorted(current.items(), key=lambda kv: (GROUP[kv[1][0]], -kv[1][1].last))
@@ -735,18 +817,22 @@ class Dashboard:
 
 
 def main():
+    tab = requested_tab(sys.argv[1:])
     if WINDOWS:
         import ctypes
         ctypes.windll.user32.SetProcessDPIAware()
-        existing = ctypes.windll.user32.FindWindowW("TkTopLevel", TITLE)
-        if existing:
-            ctypes.windll.user32.ShowWindow(existing, 9)
-            ctypes.windll.user32.SetForegroundWindow(existing)
+        if hand_over(tab):
             return
+        try:
+            register_url()
+        except OSError:
+            pass  # Links stay unavailable; everything else works.
     app = tk.Tk()
     dashboard = Dashboard(app)
     if dashboard.todos and "--todos" in sys.argv:
         dashboard.select(TODO_TAB)
+    if tab is not None:
+        dashboard.open_url(*sys.argv[1:])
     app.mainloop()
 
 

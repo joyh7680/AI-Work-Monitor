@@ -178,7 +178,7 @@ class InstallTest(Base):
         self.assertEqual(len(data["hooks"]["Stop"]), 2)
         self.assertTrue(target.exists())
         self.assertTrue(claude_hooks.installed(claude))
-        self.assertIn(str(target), data["hooks"]["PreToolUse"][0]["hooks"][0]["command"])
+        self.assertIn(target.as_posix(), data["hooks"]["PreToolUse"][0]["hooks"][0]["command"])  # Windows: forward slashes
         self.assertTrue((claude / "settings.json.aiworkmonitor-backup").exists())
         claude_hooks.uninstall(claude)
         data = json.loads((claude / "settings.json").read_text())
