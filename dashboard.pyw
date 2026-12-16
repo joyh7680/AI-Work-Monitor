@@ -23,6 +23,7 @@ TITLE = "AI 작업 현황 | Codex · Claude Code"
 MAC = sys.platform == "darwin"
 WINDOWS = sys.platform == "win32"
 MENU = MAC or WINDOWS  # A menu bar or tray icon carries the pet's controls and the task list.
+TODO_TAB = -1
 UNDO_KEY = "⌘Z" if MAC else "Ctrl+Z"
 BG, PAPER, INK, MUTED = "#F1F4F8", "#FFFFFF", "#172439", "#5C6C80"
 LINE, TEAL, AMBER, BLUE = "#DDE5ED", "#007968", "#A64E0E", "#285AB1"
@@ -210,6 +211,10 @@ class Dashboard:
         self.canvas = tk.Canvas(root, bg=BG, highlightthickness=0)
         self.canvas.pack(fill="both", expand=True)
         self.listing = tk.Canvas(self.canvas, bg=BG, highlightthickness=0)
+        self.todos = None
+        if WINDOWS:
+            from win_todos import TodoPanel
+            self.todos = TodoPanel(self)
         self.canvas.bind("<Configure>", self.resize)
         self.canvas.bind("<Button-1>", self.button_click)
         self.canvas.bind("<Motion>", self.button_hover)
@@ -537,7 +542,10 @@ class Dashboard:
             self.toggle_size()
         self.tab, self.offset, self.hover = tab, 0, None
         self.render()
-        self.root.focus_set()
+        if self.tab == TODO_TAB:
+            self.todos.entry.focus_set()
+        else:
+            self.root.focus_set()
 
     def button_at(self, e):
         x, y = e.x / self.scale, e.y / self.scale
@@ -678,13 +686,19 @@ class Dashboard:
 
     def show_menu(self, e):
         if self.hidden.last_hidden(self.tasks):
-            self.menu.add_command(label="삭제 실행 취소", accelerator="Command-Z" if MAC else UNDO_KEY, command=self.undo)
+            self.menu.add_command(label="삭제 실행 취소", accelerator="Command-Z" if MAC else UNDO_KEY, command=self.undo_hidden)
         try:
             self.menu.tk_popup(e.x_root, e.y_root)
         finally:
             self.menu.grab_release()
 
     def undo(self):
+        if self.tab == TODO_TAB and not self.small:
+            self.todos.undo()
+            return
+        self.undo_hidden()
+
+    def undo_hidden(self):
         task = self.hidden.last_hidden(self.tasks)
         if task:
             self.change_hidden([task], restore=True)
@@ -706,6 +720,9 @@ class Dashboard:
 
     def scroll(self, delta):
         if not self.small:
+            if self.tab == TODO_TAB:
+                self.todos.scroll(delta)
+                return
             self.offset = max(0, self.offset + delta)
             self.hover = None
             self.render()
@@ -757,7 +774,8 @@ class Dashboard:
             self.text(c, x+width/2, 30, label, 12, TEAL if on else MUTED, True, "center")
             self.buttons.append((x,14,x+width,46,action))
         self.box(c, 15, 58, w-15, 99, "#E3E9F0", 10)
-        step = (w-36)/4
+        todo_width = min(114, (w-36)*0.25) if self.todos else 0
+        step = (w-36-todo_width)/4
         for i, label in enumerate(("전체", "진행 중", "확인 필요", "종료")):
             x = 18 + step*i
             if i == self.tab:
@@ -775,6 +793,17 @@ class Dashboard:
             else:
                 self.text(c, x+step/2, 78, f"{label} {count}", size, color, True, "center")
             self.buttons.append((x,58,x+step,99,lambda index=i: self.select(index)))
+        if self.todos:
+            start, end = w-18-todo_width, w-18
+            if self.tab == TODO_TAB:
+                self.box(c,start,61,end,96,PAPER,8,LINE)
+            self.text(c,(start+end)/2,78,"오늘의 할 일",12 if w<440 else 13,TEAL,True,"center")
+            self.buttons.append((start,58,end,99,lambda: self.select(TODO_TAB)))
+            if self.tab == TODO_TAB and not self.small:
+                self.listing.place_forget()
+                self.todos.show(w,h)
+                return
+            self.todos.hide()
         if self.small:
             self.listing.place_forget()
             return
@@ -889,6 +918,8 @@ def main():
             pass  # Links stay unavailable; everything else works.
     app = tk.Tk()
     dashboard = Dashboard(app)
+    if dashboard.todos and "--todos" in sys.argv:
+        dashboard.select(TODO_TAB)
     if tab is not None:
         dashboard.open_url(*sys.argv[1:])
     app.mainloop()

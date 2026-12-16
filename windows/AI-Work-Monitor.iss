@@ -34,6 +34,8 @@ Source: "..\sources.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\macwindow.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\pet.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\tray_win.ps1"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\win_entry.py"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\win_todos.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\pets\lamb\pet.json"; DestDir: "{app}\pets\lamb"; Flags: ignoreversion
 Source: "..\pets\lamb\*.png"; DestDir: "{app}\pets\lamb"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion

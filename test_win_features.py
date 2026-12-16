@@ -223,7 +223,7 @@ class DashboardWindowsTest(Base):
 
     def test_requested_tab(self):
         tab = self.ns["requested_tab"]
-        self.assertEqual(tab(["--unknown", "aiworkmonitor://show?tab=attention"]), "attention")
+        self.assertEqual(tab(["--todos", "aiworkmonitor://show?tab=attention"]), "attention")
         self.assertEqual(tab(["aiworkmonitor://show/"]), "")
         self.assertIsNone(tab(["aiworkmonitor://other?tab=done", "https://show"]))
 
