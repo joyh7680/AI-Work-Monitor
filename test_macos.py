@@ -86,11 +86,12 @@ class MacTest(unittest.TestCase):
         key = "00000000-0000-0000-0000-000000000001"
         view.pin_at.return_value = None
         view.task_at.return_value = Task(key)
+        view.delete_at.return_value = False
         view.open_task.side_effect = lambda k: dashboard["Dashboard"].open_task(view, k)
         with patch("subprocess.run") as launch:
             dashboard["Dashboard"].card_click(view, None)
             launch.assert_called_once_with(["/usr/bin/open", "codex://threads/" + key], check=True, timeout=5)
-            view.change_hidden.assert_called_once_with([view.task_at.return_value])
+            view.change_hidden.assert_not_called()
             view.task_at.return_value = Task("wrong-id")
             dashboard["Dashboard"].card_click(view, None)
             self.assertEqual(launch.call_count, 1)

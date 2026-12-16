@@ -30,7 +30,22 @@ class DashboardTest(unittest.TestCase):
         app.loading = False
         return app
 
-    def test_click_hides_only_selected_turn(self):
+    def test_card_body_opens_task_and_keeps_it_visible(self):
+        with tempfile.TemporaryDirectory() as folder:
+            app = self.make_app(Path(folder) / "hidden.json")
+            task = Task("first", state="done", last=time.time())
+            app.tasks = [task]
+            app.render()
+            top, _, _ = app.cards[0]
+            with patch.object(app, "open_task") as opened:
+                app.card_click(SimpleNamespace(x=0, y=0))
+                opened.assert_not_called()
+                app.card_click(SimpleNamespace(x=app.px(50), y=app.px(top + 50)))
+                opened.assert_called_once_with(task.key)
+            self.assertEqual(app.visible(), [task])
+            self.assertFalse(app.hidden.entries)
+
+    def test_delete_button_hides_only_selected_turn(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "hidden.json"
             app = self.make_app(path)
@@ -48,12 +63,12 @@ class DashboardTest(unittest.TestCase):
                 app.card_click(SimpleNamespace(x=0, y=0))
                 opened.assert_not_called()
                 self.assertFalse(app.hidden.entries)
-                top, _, _ = app.cards[0]
-                y = app.px(top + 15)
+                left, top, right, bottom = app.delete_spots[0]
+                x, y = app.px((left + right) / 2), app.px((top + bottom) / 2)
                 for stamp in (1000, 1100):
-                    app.listing.event_generate("<Button-1>", x=app.px(50), y=y, time=stamp)
-                    app.listing.event_generate("<ButtonRelease-1>", x=app.px(50), y=y, time=stamp+10)
-                opened.assert_called_once_with(first.key)
+                    app.listing.event_generate("<Button-1>", x=x, y=y, time=stamp)
+                    app.listing.event_generate("<ButtonRelease-1>", x=x, y=y, time=stamp+10)
+                opened.assert_not_called()
             self.assertEqual(app.finished, [second])
             self.assertFalse(app.flash)
             app.hidden = HiddenTasks(path)
@@ -63,9 +78,10 @@ class DashboardTest(unittest.TestCase):
 
             first.state, first.last = "active", time.time()
             app.select(1)
-            with patch.object(app, "open_task"):
-                top, _, _ = app.cards[0]
-                app.card_click(SimpleNamespace(x=app.px(50), y=app.px(top + 15)))
+            with patch.object(app, "open_task") as opened:
+                left, top, right, bottom = app.delete_spots[0]
+                app.card_click(SimpleNamespace(x=app.px((left + right) / 2), y=app.px((top + bottom) / 2)))
+                opened.assert_not_called()
             self.assertEqual(app.visible(), [second])
             first.turn = "two"
             self.assertEqual(app.visible(), [first, second])
@@ -99,8 +115,6 @@ class DashboardTest(unittest.TestCase):
                 self.assertFalse(app.flash)
                 self.assertEqual(app.hidden.entries, {t.fingerprint for t in tasks + [previous]})
                 self.assertNotIn(app.undo, [button[4] for button in app.buttons])
-                labels = [app.canvas.itemcget(i, "text") for i in app.canvas.find_all() if app.canvas.type(i) == "text"]
-                self.assertIn("클릭하면 목록에서 숨김", labels)
                 top, bottom, _ = app.cards[0]
                 app.card_menu(SimpleNamespace(x=app.px(50), y=app.px((top+bottom)/2), x_root=0, y_root=0))
                 self.assertEqual([app.menu.entrycget(i, "label") for i in range(app.menu.index("end")+1)],
@@ -309,6 +323,7 @@ class BulkDeleteTest(TaskListTestCase):
     def test_manual_selection_and_exclusions(self):
         app = self.app
         self.click("편집")
+        self.assertFalse(app.delete_spots)
         with patch.object(app, "open_task") as opened, patch.object(app.menu, "tk_popup") as popup:
             self.click("전체 선택")
             self.assertEqual(set(app.selected), {t.fingerprint for t in (self.today, self.yesterday, self.stopped)})

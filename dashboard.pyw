@@ -195,6 +195,7 @@ class Dashboard:
         self.buttons = []
         self.cards = []
         self.pin_spots = []
+        self.delete_spots = []
         root.title(TITLE)
         root.configure(bg=BG)
         root.attributes("-topmost", True)
@@ -226,7 +227,7 @@ class Dashboard:
         self.listing.bind("<Motion>", self.card_hover)
         self.listing.bind("<Leave>", lambda e: self.set_hover(None))
         self.listing.bind("<Button-1>", self.card_click)
-        # The next card moves under the pointer as soon as the first click hides a task.
+        # A deletion can move the next card under the pointer during a double-click.
         self.listing.bind("<Double-Button-1>", lambda e: "break")
         for widget, handler in ((self.canvas, self.tab_menu), (self.listing, self.card_menu)):
             widget.bind("<Button-3>", handler)
@@ -600,6 +601,10 @@ class Dashboard:
         x, y = e.x/self.scale, e.y/self.scale
         return next((key for left,top,right,bottom,key in self.pin_spots if left <= x <= right and top <= y <= bottom), None)
 
+    def delete_at(self, e):
+        x, y = e.x/self.scale, e.y/self.scale
+        return any(left <= x <= right and top <= y <= bottom for left, top, right, bottom in self.delete_spots)
+
     def task_at(self, e):
         key = self.card_at(e)
         return next((t for t in self.tasks if t.key == key), None)
@@ -620,8 +625,11 @@ class Dashboard:
             self.toggle_task_pin(pin)
             return
         task = self.task_at(e)
-        if task is not None:
+        if task is None:
+            return
+        if self.delete_at(e):
             self.change_hidden([task])
+        else:
             self.open_task(task.key)
 
     def toggle_task_pin(self, key):
@@ -902,8 +910,7 @@ class Dashboard:
             return
         update = time.strftime("%H:%M:%S", time.localtime(self.checked))
         footer = self.notice or self.warning or ("기록을 읽고 있습니다." if self.loading else f"최근 24시간  ·  {update} 갱신")
-        self.text(c, 17, h-20, footer, 12, TEAL if self.notice else AMBER if self.warning else MUTED, width=w-146)
-        self.text(c, w-17, h-20, "클릭하면 목록에서 숨김", 12, MUTED, anchor="e")
+        self.text(c, 17, h-20, footer, 12, TEAL if self.notice else AMBER if self.warning else MUTED, width=w-34)
 
     def checkbox(self, c, x, y, checked, partial=False, enabled=True):
         fill = TEAL if checked or partial else PAPER
@@ -936,6 +943,7 @@ class Dashboard:
         c.delete("all")
         self.cards.clear()
         self.pin_spots.clear()
+        self.delete_spots.clear()
         if not rows:
             self.offset = 0
             msg = ("최근 24시간 내 작업이 없습니다.", "진행 중인 작업이 없습니다.",
@@ -1033,9 +1041,12 @@ class Dashboard:
         if not self.editing:
             self.pin_spots.append((pin-11, y+12, pin+11, y+36, task.key))
         self.text(c,w-30,y+24,stamp,12,color if new else MUTED,new,"e")
-        self.text(c,30+inset,y+55,task.title,16,INK,True,width=w-90)
+        self.text(c,30+inset,y+55,task.title,16,INK,True,width=w-(90 if self.editing else 114))
         if not self.editing:
-            self.text(c,w-30,y+54,"›",21,color if highlight else "#8798AB",False,"e")
+            left, top, right, lower = w-72, y+42, w-25, y+67
+            self.box(c, left, top, right, lower, PAPER, 6, LINE)
+            self.text(c, (left+right)/2, (top+lower)/2, "삭제", 11, MUTED, True, "center")
+            self.delete_spots.append((left, top, right, lower))
         if state == "active":
             note = task.note or "요청을 처리하고 있습니다."
         elif state == "running":
