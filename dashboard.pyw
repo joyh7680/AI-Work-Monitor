@@ -221,6 +221,8 @@ class Dashboard:
         self.listing.bind("<Motion>", self.card_hover)
         self.listing.bind("<Leave>", lambda e: self.set_hover(None))
         self.listing.bind("<Button-1>", self.card_click)
+        # The next card moves under the pointer as soon as the first click hides a task.
+        self.listing.bind("<Double-Button-1>", lambda e: "break")
         for widget, handler in ((self.canvas, self.tab_menu), (self.listing, self.card_menu)):
             widget.bind("<Button-3>", handler)
             if MAC:
@@ -586,12 +588,19 @@ class Dashboard:
         x, y = e.x/self.scale, e.y/self.scale
         return next((key for left,top,right,bottom,key in self.pin_spots if left <= x <= right and top <= y <= bottom), None)
 
+    def task_at(self, e):
+        key = self.card_at(e)
+        return next((t for t in self.tasks if t.key == key), None)
+
     def card_click(self, e):
         pin = self.pin_at(e)
         if pin:
             self.toggle_task_pin(pin)
-        else:
-            self.open_task(self.card_at(e))
+            return
+        task = self.task_at(e)
+        if task is not None:
+            self.change_hidden([task])
+            self.open_task(task.key)
 
     def toggle_task_pin(self, key):
         try:
@@ -657,8 +666,7 @@ class Dashboard:
             self.root.clipboard_append("claude --resume " + session)
 
     def card_menu(self, e):
-        key = self.card_at(e)
-        task = next((t for t in self.tasks if t.key == key), None)
+        task = self.task_at(e)
         if task is None:
             return
         self.menu.delete(0, "end")
@@ -819,7 +827,7 @@ class Dashboard:
             self.text(c,w-80,h-20,"삭제 취소  " + UNDO_KEY,12,BLUE,True,"center")
             self.buttons.append((w-144,h-34,w-15,h-6,self.undo))
         else:
-            self.text(c, w-17, h-20, "우클릭으로 목록 삭제", 12, MUTED, anchor="e")
+            self.text(c, w-17, h-20, "클릭하면 목록에서 숨김", 12, MUTED, anchor="e")
 
     def draw_rows(self, rows, height, now):
         c, w = self.listing, self.width
