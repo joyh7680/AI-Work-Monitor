@@ -6,9 +6,14 @@ Codex와 Claude Code에 맡긴 작업을 한 창에서 확인하는 데스크톱
 
 Python 3.11 이상과 Tkinter가 필요합니다. Homebrew로 설치한 Python에는 Tkinter가 따로 필요하므로 `brew install python-tk@3.13`처럼 버전에 맞춰 설치하세요. Mac 앱은 Tkinter가 빠진 경우 설치할 명령을 알려 줍니다. Codex와 Claude Code 가운데 하나만 사용해도 됩니다.
 
-- Windows에서는 저장소를 내려받고 **Codex-실행.cmd**를 두 번 클릭하세요. 터미널에서는 `python dashboard.pyw`로 실행할 수 있습니다.
+- Windows에서는 **AI-Work-Monitor-Setup.exe**를 실행하고 **바탕 화면에 바로 가기 만들기**를 선택하면 설치 후 바탕화면에서 앱을 열 수 있습니다. 시작 메뉴에서도 **AI Work Monitor**를 검색해 실행할 수 있습니다. 설치 프로그램은 현재 Windows 사용자에게만 앱을 설치하며, 미리 설치한 Python 3.11 이상과 Tkinter를 사용합니다.
+- Windows에서 저장소를 직접 내려받았다면 **Codex-실행.cmd**를 두 번 클릭하세요. 터미널에서는 `python dashboard.pyw`로 실행할 수 있습니다.
 - Mac에서는 저장소 폴더에서 `python3 dashboard.pyw`를 실행하세요. `python3 build_macos.py`로 **AI-Work-Monitor-macOS.zip**을 만들 수도 있습니다. 이 시험판은 Apple 개발자 서명과 공증을 받지 않았습니다. 자세한 내용은 [Mac 사용 안내](macos/사용%20안내.txt)를 참고하세요.
 - Mac에서는 마우스 오른쪽 버튼 대신 트랙패드 보조 클릭 또는 Control 클릭을 사용할 수 있습니다. 삭제 취소는 ⌘Z, 창 고정은 ⌘P, 작게 보기는 Control+M입니다.
+
+### Windows 설치 파일 만들기
+
+Windows에서 [Inno Setup](https://jrsoftware.org/inno-setup/downloads) 6.7 이상을 설치하고 `windows\AI-Work-Monitor.iss`를 열어 **Build → Compile**을 선택하세요. 명령줄에서는 `ISCC.exe windows\AI-Work-Monitor.iss`로 빌드할 수 있습니다. 설치 파일은 `dist\AI-Work-Monitor-Setup.exe`에 생성됩니다.
 
 ## AI 작업 목록 관리
 
