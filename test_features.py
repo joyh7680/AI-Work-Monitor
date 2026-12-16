@@ -226,7 +226,7 @@ class InstallTest(Base):
 
 class OpenerTest(unittest.TestCase):
     def setUp(self):
-        patcher = patch.object(opener, "MAC", True)
+        patcher = patch.multiple(opener, MAC=True, WINDOWS=False)
         patcher.start()
         self.addCleanup(patcher.stop)
         self.calls = []

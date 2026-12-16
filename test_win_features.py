@@ -1,5 +1,6 @@
 """Windows features, tested on any platform by standing in for Windows APIs."""
 import base64
+import ctypes
 import io
 import json
 import os
@@ -160,10 +161,15 @@ class OpenerWindowsTest(Base):
 
     def test_focus_lock_is_lifted_with_alt(self):
         user = FakeUser(allow_first=False)
-        self.assertTrue(opener.raise_window(11, user))
+        kernel32 = SimpleNamespace(GetCurrentThreadId=lambda: 42)
+        with patch.object(ctypes, "windll", SimpleNamespace(kernel32=kernel32), create=True):
+            self.assertTrue(opener.raise_window(11, user))
         names = [c[0] for c in user.calls]
-        self.assertEqual(names[names.index("keybd_event"):], ["keybd_event", "BringWindowToTop", "focus", "keybd_event"])
+        self.assertEqual(names[names.index("AttachThreadInput"):],
+                         ["AttachThreadInput", "keybd_event", "BringWindowToTop", "focus",
+                          "keybd_event", "AttachThreadInput"])
         self.assertIn(("keybd_event", 0x12, 0, 2, 0), user.calls)  # Alt is released again.
+        self.assertEqual(user.calls[-1], ("AttachThreadInput", 42, 77, False))
 
     def test_reused_pid_falls_back_to_editor(self):
         user = FakeUser()
