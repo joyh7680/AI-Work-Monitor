@@ -91,7 +91,7 @@ class MacTest(unittest.TestCase):
         with patch("subprocess.run") as launch:
             dashboard["Dashboard"].card_click(view, None)
             launch.assert_called_once_with(["/usr/bin/open", "codex://threads/" + key], check=True, timeout=5)
-            view.change_hidden.assert_not_called()
+            view.change_hidden.assert_called_once_with([view.task_at.return_value])
             view.task_at.return_value = Task("wrong-id")
             dashboard["Dashboard"].card_click(view, None)
             self.assertEqual(launch.call_count, 1)

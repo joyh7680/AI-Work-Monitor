@@ -30,11 +30,13 @@ class DashboardTest(unittest.TestCase):
         app.loading = False
         return app
 
-    def test_card_body_opens_task_and_keeps_it_visible(self):
+    def test_card_body_opens_task_and_hides_only_that_item(self):
         with tempfile.TemporaryDirectory() as folder:
             app = self.make_app(Path(folder) / "hidden.json")
-            task = Task("first", state="done", last=time.time())
-            app.tasks = [task]
+            now = time.time()
+            task = Task("first", state="done", last=now)
+            second = Task("second", state="done", last=now)
+            app.tasks = [task, second]
             app.render()
             top, _, _ = app.cards[0]
             with patch.object(app, "open_task") as opened:
@@ -42,8 +44,8 @@ class DashboardTest(unittest.TestCase):
                 opened.assert_not_called()
                 app.card_click(SimpleNamespace(x=app.px(50), y=app.px(top + 50)))
                 opened.assert_called_once_with(task.key)
-            self.assertEqual(app.visible(), [task])
-            self.assertFalse(app.hidden.entries)
+            self.assertEqual(app.visible(), [second])
+            self.assertEqual(app.hidden.entries, {task.fingerprint})
 
     def test_delete_button_hides_only_selected_turn(self):
         with tempfile.TemporaryDirectory() as folder:

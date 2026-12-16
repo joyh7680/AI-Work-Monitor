@@ -627,9 +627,9 @@ class Dashboard:
         task = self.task_at(e)
         if task is None:
             return
-        if self.delete_at(e):
-            self.change_hidden([task])
-        else:
+        delete_clicked = self.delete_at(e)
+        self.change_hidden([task])
+        if not delete_clicked:
             self.open_task(task.key)
 
     def toggle_task_pin(self, key):
