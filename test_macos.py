@@ -82,8 +82,7 @@ class MacTest(unittest.TestCase):
             dashboard = runpy.run_path(str(ROOT / "dashboard.pyw"))
         self.assertEqual(monitor["PREFERENCES"], Path.home() / "Library/Application Support/AIWorkMonitor/hidden.json")
         self.assertEqual(project_name("/Users/me/work/영업 자료/"), "영업 자료")
-        self.assertEqual(dashboard["UNDO_KEY"], "⌘Z")
-        view = Mock()
+        view = Mock(editing=False)
         key = "00000000-0000-0000-0000-000000000001"
         view.pin_at.return_value = None
         view.task_at.return_value = Task(key)

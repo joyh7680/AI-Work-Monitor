@@ -4,6 +4,7 @@ import tempfile
 import time
 import tkinter as tk
 import unittest
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -22,6 +23,7 @@ class DashboardTest(unittest.TestCase):
         cls = dashboard["Dashboard"]
         with patch("threading.Thread.start"), patch.object(root, "after"), patch.dict(cls.__init__.__globals__, {
                 "HiddenTasks": lambda: HiddenTasks(path), "Settings": lambda: Settings(folder / "settings.json"),
+                "PinnedTasks": lambda: PinnedTasks(folder / "pinned.json"), "MENU": False,
                 "APP_DATA": folder, "PID_FILE": folder / "pid", "SHOW_REQUEST": folder / "show",
                 "STATE_FILE": folder / "state.json"}):
             app = cls(root)
@@ -32,8 +34,9 @@ class DashboardTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "hidden.json"
             app = self.make_app(path)
-            first = Task("first", state="done", turn="one")
-            second = Task("second", state="done")
+            now = time.time()
+            first = Task("first", state="done", turn="one", last=now)
+            second = Task("second", state="done", last=now)
             app.tasks = [first, second]
             app.flash = {first.key: time.time() + 60}
             app.render()
@@ -45,9 +48,11 @@ class DashboardTest(unittest.TestCase):
                 app.card_click(SimpleNamespace(x=0, y=0))
                 opened.assert_not_called()
                 self.assertFalse(app.hidden.entries)
+                top, _, _ = app.cards[0]
+                y = app.px(top + 15)
                 for stamp in (1000, 1100):
-                    app.listing.event_generate("<Button-1>", x=app.px(50), y=app.px(25), time=stamp)
-                    app.listing.event_generate("<ButtonRelease-1>", x=app.px(50), y=app.px(25), time=stamp+10)
+                    app.listing.event_generate("<Button-1>", x=app.px(50), y=y, time=stamp)
+                    app.listing.event_generate("<ButtonRelease-1>", x=app.px(50), y=y, time=stamp+10)
                 opened.assert_called_once_with(first.key)
             self.assertEqual(app.finished, [second])
             self.assertFalse(app.flash)
@@ -59,7 +64,8 @@ class DashboardTest(unittest.TestCase):
             first.state, first.last = "active", time.time()
             app.select(1)
             with patch.object(app, "open_task"):
-                app.card_click(SimpleNamespace(x=app.px(50), y=app.px(25)))
+                top, _, _ = app.cards[0]
+                app.card_click(SimpleNamespace(x=app.px(50), y=app.px(top + 15)))
             self.assertEqual(app.visible(), [second])
             first.turn = "two"
             self.assertEqual(app.visible(), [first, second])
@@ -92,6 +98,13 @@ class DashboardTest(unittest.TestCase):
                 self.assertEqual(app.finished, [late])
                 self.assertFalse(app.flash)
                 self.assertEqual(app.hidden.entries, {t.fingerprint for t in tasks + [previous]})
+                self.assertNotIn(app.undo, [button[4] for button in app.buttons])
+                labels = [app.canvas.itemcget(i, "text") for i in app.canvas.find_all() if app.canvas.type(i) == "text"]
+                self.assertIn("클릭하면 목록에서 숨김", labels)
+                top, bottom, _ = app.cards[0]
+                app.card_menu(SimpleNamespace(x=app.px(50), y=app.px((top+bottom)/2), x_root=0, y_root=0))
+                self.assertEqual([app.menu.entrycget(i, "label") for i in range(app.menu.index("end")+1)],
+                                 ["위에 고정", "목록에서 삭제"])
                 app.hidden = HiddenTasks(path)
                 app.undo()
                 self.assertEqual(app.hidden.entries, {previous.fingerprint})
@@ -101,7 +114,8 @@ class DashboardTest(unittest.TestCase):
                 app.menu.invoke(0)
                 app.tab_menu(event)
                 self.assertEqual(app.menu.entrycget(0, "state"), "disabled")
-                app.menu.invoke(1)
+                self.assertEqual(app.menu.index("end"), 0)
+                app.undo()
                 self.assertEqual(len(app.finished), 44)
                 app.undo()
                 self.assertFalse(app.hidden.entries)
@@ -129,19 +143,17 @@ class HideWindowTest(unittest.TestCase):
         app.root.state.return_value = "normal"
         return app
 
-    def button(self, app, label):
-        app.render()
-        return next(b for b in app.buttons if b[4] == label)
-
     def test_header_buttons_do_not_overlap(self):
         app = self.make()
         for width in (380, 464, 900):
             for small in (False, True):
                 app.width, app.small = width, small
                 app.render()
-                header = sorted(b[:4] for b in app.buttons if b[1] == 14 and b[4] != "settings")
-                self.assertEqual(len(header), 3)
-                self.assertGreaterEqual(header[0][0], 143 + 45 + 4)  # Right of the widest status text.
+                header = sorted(b for b in app.buttons if b[1] == 14 and b[4] != "settings")
+                self.assertEqual(len(header), 3 if small else 4)
+                self.assertGreaterEqual(header[0][0], 144)  # Status dot remains at narrow widths.
+                if not small:
+                    self.assertEqual(header[0][4], app.toggle_edit)
                 for left, right in zip(header, header[1:]):
                     self.assertLess(left[2], right[0])
                 self.assertLessEqual(header[-1][2], width - 15)
@@ -218,7 +230,7 @@ class HideWindowTest(unittest.TestCase):
         self.assertFalse(app.window_hidden)
 
 
-class PinTaskTest(unittest.TestCase):
+class TaskListTestCase(unittest.TestCase):
     def make(self):
         dashboard = runpy.run_path(str(Path(__file__).with_name("dashboard.pyw")))
         root = tk.Tk()
@@ -243,6 +255,149 @@ class PinTaskTest(unittest.TestCase):
                      Task("c", project="p", title="질문", state="active", waiting={"q"}, last=now - 30)]
         return app
 
+
+class BulkDeleteTest(TaskListTestCase):
+    def setUp(self):
+        self.app = app = self.make()
+        self.now = datetime(2026, 1, 1, 0, 1).timestamp()
+        clock = patch("time.time", return_value=self.now)
+        self.clock = clock.start()
+        self.addCleanup(clock.stop)
+        self.today = Task("today", state="done", last=self.now)
+        self.yesterday = Task("yesterday", state="done", last=self.now-61)
+        self.stopped = Task("stopped", state="stopped", last=self.now-120)
+        self.active = Task("active", state="active", start=self.now-100, last=self.now-70)
+        self.pinned = Task("pinned", state="done", last=self.now-180)
+        app.pins.toggle(self.pinned.key)
+        app.tasks = [self.yesterday, self.today, self.stopped, self.active, self.pinned]
+        app.height = 800
+        app.render()
+
+    def click(self, label):
+        app = self.app
+        item = next(i for i in app.canvas.find_all() if app.canvas.type(i) == "text"
+                    and app.canvas.itemcget(i, "text") == label)
+        x, y = app.canvas.coords(item)
+        app.button_click(SimpleNamespace(x=x, y=y))
+
+    def click_card(self, task):
+        app = self.app
+        top, bottom, _ = next(row for row in app.cards if row[2] == task.key)
+        app.card_click(SimpleNamespace(x=app.px(37), y=app.px((top+bottom)/2)))
+
+    def test_yesterday_across_new_year_and_undo(self):
+        app = self.app
+        labels = [app.listing.itemcget(i, "text") for i in app.listing.find_all() if app.listing.type(i) == "text"]
+        self.assertTrue({"고정  1건", "오늘  1건", "어제  3건"} <= set(labels))
+        self.assertEqual([key for _, _, key in app.cards], ["pinned", "today", "active", "yesterday", "stopped"])
+        self.click("편집")
+        self.click("선택 삭제")
+        self.assertTrue(app.editing)
+        self.assertFalse(app.hidden.entries)
+        self.click("어제 항목 선택 (2)")
+        expected = {self.yesterday.fingerprint, self.stopped.fingerprint}
+        self.assertEqual(set(app.selected), expected)
+        self.click("선택 삭제")
+        self.assertFalse(app.editing)
+        self.assertEqual(app.hidden.entries, expected)
+        self.assertEqual(app.notice, "2개 항목을 삭제했습니다.")
+        self.assertEqual(len(app.hidden.history), 1)
+        app.undo()
+        self.assertFalse(app.hidden.entries)
+        self.assertFalse(app.notice)
+
+    def test_manual_selection_and_exclusions(self):
+        app = self.app
+        self.click("편집")
+        with patch.object(app, "open_task") as opened, patch.object(app.menu, "tk_popup") as popup:
+            self.click("전체 선택")
+            self.assertEqual(set(app.selected), {t.fingerprint for t in (self.today, self.yesterday, self.stopped)})
+            self.click("전체 선택")
+            self.assertFalse(app.selected)
+            self.click("어제 항목 선택 (2)")
+            self.click_card(self.yesterday)
+            self.click_card(self.pinned)
+            self.click_card(self.active)
+            app.card_menu(SimpleNamespace(x=app.px(37), y=app.px(50)))
+            popup.assert_not_called()
+            opened.assert_not_called()
+            self.assertIn(self.pinned.key, app.pins)
+            self.click("선택 삭제")
+        self.assertEqual(app.visible(), [self.yesterday, self.today])
+        app.undo()
+        self.assertEqual(app.visible(), app.tasks)
+
+    def test_finished_menu_skips_pinned_and_notice_expires(self):
+        app = self.app
+        left, _, right, _ = app.finished_bounds
+        event = SimpleNamespace(x=app.px((left+right)/2), y=app.px(78), x_root=0, y_root=0)
+        with patch.object(app.menu, "tk_popup"), patch.object(app.root, "after") as timer:
+            app.tab_menu(event)
+            self.assertIn("3건", app.menu.entrycget(0, "label"))
+            app.menu.invoke(0)
+            self.assertEqual(app.visible(), [self.active, self.pinned])
+            self.assertEqual(app.notice, "3개 항목을 삭제했습니다.")
+            timer.assert_called_once_with(2000, app.clear_notice)
+            timer.call_args.args[1]()
+            self.assertFalse(app.notice)
+
+    def test_refresh_and_new_turn_do_not_expand_selection(self):
+        app = self.app
+        self.click("편집")
+        self.click("어제 항목 선택 (2)")
+        app.tasks.append(Task("late", state="done", last=self.now-90))
+        self.yesterday.turn = "new"
+        app.render()
+        self.assertEqual(set(app.selected), {self.stopped.fingerprint})
+        self.stopped.state = "active"
+        app.delete_selected()
+        self.assertFalse(app.selected)
+        self.assertFalse(app.hidden.entries)
+        self.click("어제 항목 선택 (2)")
+        self.assertEqual(len(app.selected), 2)
+        self.clock.return_value = self.now + 86400
+        app.render()
+        self.assertFalse(app.selected)
+
+    def test_tab_scope_and_exit(self):
+        app = self.app
+        self.click("편집")
+        self.click_card(self.pinned)
+        app.select(1)
+        self.assertFalse(app.selected)
+        self.click("전체 선택")
+        self.assertFalse(app.selected)
+        self.click_card(self.active)
+        self.click("편집 완료")
+        self.assertFalse(app.selected)
+        self.assertFalse(app.editing)
+        self.assertEqual(app.visible(), app.tasks)
+        app.select(3)
+        self.click("편집")
+        self.click("전체 선택")
+        app.toggle_size()
+        self.assertFalse(app.editing)
+        self.assertFalse(app.selected)
+
+    def test_offscreen_selection_and_save_failure(self):
+        app = self.app
+        app.width, app.height = 380, 310
+        app.render()
+        self.click("편집")
+        self.assertLess(len(app.cards), len(app.tasks))
+        self.click("어제 항목 선택 (2)")
+        app.scroll(1000)
+        with patch.object(app.hidden, "save", side_effect=OSError), patch("tkinter.messagebox.showerror") as error:
+            self.click("선택 삭제")
+            error.assert_called_once()
+        self.assertTrue(app.editing)
+        self.assertEqual(len(app.selected), 2)
+        self.assertFalse(app.notice)
+        self.click("선택 삭제")
+        self.assertEqual(app.visible(), [self.today, self.active, self.pinned])
+
+
+class PinTaskTest(TaskListTestCase):
     def keys(self, app):
         app.render()
         return [key for _, _, key in sorted(app.cards)]
