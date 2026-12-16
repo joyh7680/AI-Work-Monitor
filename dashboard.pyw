@@ -18,7 +18,7 @@ from urllib.parse import parse_qs, urlsplit
 import claude_hooks
 import macwindow
 import opener
-from monitor import APP_DATA, STALE_CHOICES, HiddenTasks, Monitor, PinnedTasks, Settings, THREAD
+from monitor import APP_DATA, STALE_CHOICES, HiddenTasks, Monitor, PinnedTasks, Settings, TaskOrder, THREAD
 from sources import LABELS as SOURCES, Sources
 
 TITLE = "AI 작업 현황 | Codex · Claude Code"
@@ -28,6 +28,7 @@ MENU = MAC or WINDOWS  # A menu bar or tray icon carries the pet's controls and 
 TODO_TAB = -1
 BG, PAPER, INK, MUTED = "#F1F4F8", "#FFFFFF", "#172439", "#5C6C80"
 LINE, TEAL, AMBER, BLUE = "#DDE5ED", "#007968", "#A64E0E", "#285AB1"
+RED = "#D93A3A"  # Pinned tasks.
 LABELS = {
     "active": ("진행 중", TEAL, "#DDF6EF"),
     "running": ("실행 중", TEAL, "#DDF6EF"),
@@ -178,6 +179,8 @@ class Dashboard:
         self.tasks = []
         self.hidden = HiddenTasks()
         self.pins = PinnedTasks()  # Tasks kept at the top of the list; self.pinned is the window.
+        self.order = TaskOrder()  # Card order the user set by dragging in edit mode.
+        self.drag = None  # The card being dragged by its handle in edit mode.
         self.settings = Settings()
         self.seen = None
         self.exported = None
@@ -196,6 +199,7 @@ class Dashboard:
         self.cards = []
         self.pin_spots = []
         self.delete_spots = []
+        self.handle_spots = []
         root.title(TITLE)
         root.configure(bg=BG)
         root.attributes("-topmost", True)
@@ -227,6 +231,8 @@ class Dashboard:
         self.listing.bind("<Motion>", self.card_hover)
         self.listing.bind("<Leave>", lambda e: self.set_hover(None))
         self.listing.bind("<Button-1>", self.card_click)
+        self.listing.bind("<B1-Motion>", self.drag_move)
+        self.listing.bind("<ButtonRelease-1>", self.drag_drop)
         # A deletion can move the next card under the pointer during a double-click.
         self.listing.bind("<Double-Button-1>", lambda e: "break")
         for widget, handler in ((self.canvas, self.tab_menu), (self.listing, self.card_menu)):
@@ -447,7 +453,8 @@ class Dashboard:
         if self.pet and MENU:
             self.pet.tasks(self.summary(current), [
                 {"key": key, "title": (task.project or task.title or "")[:40], "state": LABELS[state][0]}
-                for key, (state, task) in sorted(current.items(), key=lambda kv: (self.pins.order(kv[0]), GROUP[kv[1][0]], -kv[1][1].last))
+                for key, (state, task) in sorted(current.items(), key=lambda kv: (
+                    self.pins.order(kv[0]), GROUP[kv[1][0]], self.order.order(kv[0]), -kv[1][1].last))
                 if GROUP[state] < 3])
         if self.pet:
             states = [s for s, _ in current.values()]
@@ -611,6 +618,14 @@ class Dashboard:
 
     def card_click(self, e):
         if self.editing:
+            x, y = e.x/self.scale, e.y/self.scale
+            spot = next((s for s in self.handle_spots if s[0] <= x <= s[2] and s[1] <= y <= s[3]), None)
+            if spot:
+                key, section = spot[4:]
+                top = next(top for top, _, card in self.cards if card == key)
+                self.drag = {"key": key, "section": section, "grab": y - top, "y": y, "order": None}
+                self.render()
+                return
             task = self.task_at(e)
             if task:
                 fingerprint = task.fingerprint
@@ -631,6 +646,34 @@ class Dashboard:
             self.change_hidden([task])
         else:
             self.open_task(task.key)
+
+    def drag_move(self, e):
+        if not self.drag:
+            return
+        y = e.y / self.scale
+        self.drag["y"] = y
+        listing = self.listing.winfo_height() / self.scale
+        if y < 24:
+            self.offset = max(0, self.offset - 14)
+        elif y > listing - 24:
+            self.offset += 14
+        self.render()
+
+    def drag_drop(self, e):
+        drag, self.drag = self.drag, None
+        if not drag:
+            return
+        order = drag["order"]
+        if order == drag.get("start"):
+            order = None  # Dropped where it was: keep the automatic order.
+        try:
+            if order and drag["section"] is None:
+                self.pins.reorder(order)
+            elif order:
+                self.order.arrange(order, {t.key for t in self.tasks})
+        except OSError:
+            messagebox.showerror(TITLE, "카드 순서를 저장하지 못했습니다.", parent=self.root)
+        self.render()
 
     def toggle_task_pin(self, key):
         try:
@@ -732,6 +775,7 @@ class Dashboard:
 
     def toggle_edit(self):
         self.editing = not self.editing
+        self.drag = None
         self.selected.clear()
         self.hover = None
         self.render()
@@ -896,6 +940,8 @@ class Dashboard:
                 self.todos.show(w,h)
                 return
             self.todos.hide()
+        if self.small or not self.editing:
+            self.drag = None
         if self.small:
             self.listing.place_forget()
             return
@@ -944,6 +990,7 @@ class Dashboard:
         self.cards.clear()
         self.pin_spots.clear()
         self.delete_spots.clear()
+        self.handle_spots.clear()
         if not rows:
             self.offset = 0
             msg = ("최근 24시간 내 작업이 없습니다.", "진행 중인 작업이 없습니다.",
@@ -966,7 +1013,7 @@ class Dashboard:
             task, state = row
             day = date.fromtimestamp(task.last)
             stamp = task.start if state == "active" else task.last
-            return self.pins.order(task.key), -day.toordinal(), GROUP[state], -stamp
+            return self.pins.order(task.key), -day.toordinal(), self.order.order(task.key), GROUP[state], -stamp
 
         rows.sort(key=sort_key)
         groups = [(day, list(items)) for day, items in groupby(rows, section)]
@@ -974,13 +1021,29 @@ class Dashboard:
         total = 28 * len(groups) + sum(card_height(s) + 9 for _,s in rows) - 9
         self.offset = min(self.offset, max(0, total-height))
         y = -self.offset
+        drag = self.drag
+        lifted = None
         for day, items in groups:
+            if drag and day == drag["section"] and any(t.key == drag["key"] for t, _ in items):
+                # Slot the dragged card where its middle now is; the rest of the section closes up.
+                lifted = next(row for row in items if row[0].key == drag["key"])
+                others = [row for row in items if row is not lifted]
+                middle = drag["y"] - drag["grab"] + card_height(lifted[1]) / 2
+                index, top = 0, y + 28
+                for row in others:
+                    bottom = top + card_height(row[1])
+                    if (top + bottom) / 2 < middle:
+                        index += 1
+                    top = bottom + 9
+                drag.setdefault("start", [t.key for t, _ in items])
+                items = others[:index] + [lifted] + others[index:]
+                drag["order"] = [t.key for t, _ in items]
             if y >= height:
                 break
             if y+28 > 0:
                 name = headings.get(day) or day.strftime("%m월 %d일")
                 title = f"{name}  {len(items)}건"
-                self.text(c, 17, y+12, title, 12, TEAL if day is None else MUTED, True)
+                self.text(c, 17, y+12, title, 12, RED if day is None else MUTED, True)
                 left = 28 + self.typeface(12, True).measure(title) / self.scale
                 c.create_line(*map(self.px, (left, y+12, w-16, y+12)), fill=LINE)
             y += 28
@@ -990,31 +1053,48 @@ class Dashboard:
                 bottom = y + card_height(state)
                 if bottom > 0:
                     self.cards.append((y, bottom, task.key))
-                    self.draw_card(c, task, state, now, y, bottom)
+                    if lifted and task.key == lifted[0].key:
+                        self.box(c, 15, y+1, w-15, bottom-1, BG, 12, "#B3C0CF")  # The slot it will drop into.
+                    else:
+                        self.draw_card(c, task, state, now, y, bottom, day)
                 y = bottom + 9
+        if lifted:
+            top = drag["y"] - drag["grab"]
+            self.box(c, 18, top+5, w-12, top+card_height(lifted[1])+4, "#C9D3DE", 12)
+            self.draw_card(c, *lifted, now, top, top + card_height(lifted[1]), drag["section"])
         if total > height:
             thumb = max(24,height*height/total)
             top = (height-thumb)*self.offset/(total-height)
             self.box(c,w-9,top,w-5,top+thumb,"#B3C0CF",2)
 
-    def draw_pin(self, c, x, y, on, hover):
-        """A push pin: round head over a short needle, filled when the task is pinned."""
-        color = TEAL if on else ("#8798AB" if hover else "#C3CEDA")
-        c.create_line(*map(self.px, (x, y+1, x, y+8)), fill=color, width=self.px(2))
-        c.create_oval(*map(self.px, (x-5, y-7, x+5, y+3)), fill=color if on else PAPER,
-                      outline=color, width=self.px(1.5))
+    # A push pin standing upright around (0, 0): cap, body, flared collar, then the needle.
+    PIN = ((-3.4,-7.5), (3.4,-7.5), (3.4,-6), (2.1,-6), (2.1,-1.2), (4.8,1.8), (-4.8,1.8), (-2.1,-1.2), (-2.1,-6), (-3.4,-6))
 
-    def draw_card(self, c, task, state, now, y, bottom):
+    def draw_pin(self, c, x, y, on, hover):
+        """The push pin tilted 45 degrees, head to the upper right; red and filled when pinned."""
+        color = RED if on else ("#8798AB" if hover else "#A9B6C4")
+        turn = lambda u, v: (self.px(x + (u - v) * 0.7071), self.px(y + (u + v) * 0.7071))
+        c.create_line(*turn(0, 1.8), *turn(0, 8), fill=color, width=max(1, self.px(1.4)), capstyle="round")
+        points = [n for u, v in self.PIN for n in turn(u, v)]
+        c.create_polygon(*points, fill=color if on else "", outline=color, width=max(1, self.px(1.3)), joinstyle="round")
+
+    def draw_handle(self, c, x, y, color):
+        """Three short lines a card is dragged by in edit mode."""
+        for dy in (-5, 0, 5):
+            c.create_line(*map(self.px, (x-7, y+dy, x+7, y+dy)), fill=color, width=max(1, self.px(2)), capstyle="round")
+
+    def draw_card(self, c, task, state, now, y, bottom, section=None):
         w = self.width
         label, color, tint = LABELS[state]
         new = state=="done" and task.key in self.flash
         highlight = self.hover == task.key or new
         selected = task.fingerprint in self.selected
-        fill = "#EAF8F5" if selected else "#F9FCFF" if highlight else PAPER
-        self.box(c,15,y+1,w-15,bottom-1,fill,12,TEAL if selected else color if highlight else LINE)
+        dragged = bool(self.drag and self.drag["key"] == task.key)
+        fill = "#EAF8F5" if selected else "#F9FCFF" if highlight or dragged else PAPER
+        self.box(c,15,y+1,w-15,bottom-1,fill,12,TEAL if selected or dragged else color if highlight else LINE)
         pinned = task.key in self.pins
         if pinned:
-            self.box(c,17,y+14,21,bottom-14,TEAL,2)
+            self.box(c,17,y+14,21,bottom-14,RED,2)
         inset = 30 if self.editing else 0
         if self.editing:
             self.checkbox(c, 37, y+24, selected)
@@ -1039,9 +1119,13 @@ class Dashboard:
         if not self.editing or pinned:
             self.draw_pin(c, pin, y+24, pinned, self.hover == task.key)
         if not self.editing:
-            self.pin_spots.append((pin-11, y+12, pin+11, y+36, task.key))
+            self.pin_spots.append((pin-12, y+11, pin+12, y+37, task.key))
+        else:
+            middle = (y + bottom) / 2
+            self.draw_handle(c, w-36, middle, TEAL if dragged else "#8798AB")
+            self.handle_spots.append((w-56, middle-18, w-15, middle+18, task.key, section))
         self.text(c,w-30,y+24,stamp,12,color if new else MUTED,new,"e")
-        self.text(c,30+inset,y+55,task.title,16,INK,True,width=w-(90 if self.editing else 114))
+        self.text(c,30+inset,y+55,task.title,16,INK,True,width=w-(120 if self.editing else 114))
         if not self.editing:
             left, top, right, lower = w-72, y+42, w-25, y+67
             self.box(c, left, top, right, lower, PAPER, 6, LINE)

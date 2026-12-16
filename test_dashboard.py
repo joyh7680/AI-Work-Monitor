@@ -9,7 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from monitor import HiddenTasks, PinnedTasks, Settings, Task
+from monitor import HiddenTasks, PinnedTasks, Settings, Task, TaskOrder
 
 
 class DashboardTest(unittest.TestCase):
@@ -24,6 +24,7 @@ class DashboardTest(unittest.TestCase):
         with patch("threading.Thread.start"), patch.object(root, "after"), patch.dict(cls.__init__.__globals__, {
                 "HiddenTasks": lambda: HiddenTasks(path), "Settings": lambda: Settings(folder / "settings.json"),
                 "PinnedTasks": lambda: PinnedTasks(folder / "pinned.json"), "MENU": False,
+                "TaskOrder": lambda: TaskOrder(folder / "order.json"),
                 "APP_DATA": folder, "PID_FILE": folder / "pid", "SHOW_REQUEST": folder / "show",
                 "STATE_FILE": folder / "state.json"}):
             app = cls(root)
@@ -257,6 +258,7 @@ class TaskListTestCase(unittest.TestCase):
         with patch("threading.Thread.start"), patch.dict(dashboard["Dashboard"].__init__.__globals__, {
                 "HiddenTasks": lambda: HiddenTasks(folder / "hidden.json"),
                 "PinnedTasks": lambda: PinnedTasks(folder / "pinned.json"),
+                "TaskOrder": lambda: TaskOrder(folder / "order.json"),
                 "Settings": lambda: Settings(folder / "settings.json"), "MENU": False,
                 "APP_DATA": folder, "PID_FILE": folder / "pid", "SHOW_REQUEST": folder / "show",
                 "STATE_FILE": folder / "state.json"}):
@@ -489,3 +491,73 @@ class PinTaskTest(TaskListTestCase):
             app.export()
         rows = json.loads((self.folder / "state.json").read_text())["tasks"]
         self.assertEqual({r["id"]: r["pinned"] for r in rows}, {"b": True, "c": False, "claude:a": False})
+
+
+class ReorderTest(TaskListTestCase):
+    def setUp(self):
+        self.app = app = self.make()
+        now = time.time()
+        app.tasks = [Task(key, title=key, state="done", last=now - i) for i, key in enumerate("abcd")]
+        app.root.attributes("-alpha", 0)
+        app.root.deiconify()
+        app.root.update()
+
+    def keys(self):
+        self.app.render()
+        return [key for _, _, key in sorted(self.app.cards)]
+
+    def drag(self, key, target):
+        """Press a card's handle, move it onto another card's middle and let go."""
+        app = self.app
+        app.render()
+        left, top, right, bottom, _, _ = next(s for s in app.handle_spots if s[4] == key)
+        x, y = app.px((left + right) / 2), app.px((top + bottom) / 2)
+        goal = next((t + b) / 2 for t, b, k in app.cards if k == target) - 10
+        end = y + app.px(goal - (top + bottom) / 2)
+        app.listing.event_generate("<Button-1>", x=x, y=y)
+        for step in (1, 2, 3):
+            app.listing.event_generate("<B1-Motion>", x=x, y=y + (end - y) * step // 3)
+        app.listing.event_generate("<ButtonRelease-1>", x=x, y=end)
+
+    def test_drag_reorders_within_section_and_keeps_it(self):
+        app = self.app
+        self.assertEqual(self.keys(), list("abcd"))
+        app.toggle_edit()
+        self.drag("a", "c")
+        self.assertIsNone(app.drag)
+        self.assertEqual(self.keys(), list("bcad"))
+        self.assertFalse(app.selected)  # Dragging by the handle does not select the card.
+        self.assertEqual(TaskOrder(self.folder / "order.json").ranks, {"b": 0, "c": 1, "a": 2, "d": 3})
+        app.toggle_edit()
+        self.assertEqual(self.keys(), list("bcad"))  # The order holds outside edit mode too.
+        # A task without a rank comes first in the usual order, ahead of ranked ones.
+        app.tasks.append(Task("e", title="e", state="done", last=time.time() - 10))
+        self.assertEqual(self.keys(), list("ebcad"))
+        # The card body still selects in edit mode, and a drop in place saves nothing.
+        app.toggle_edit()
+        top, bottom, _ = sorted(app.cards)[1]
+        app.card_click(SimpleNamespace(x=app.px(100), y=app.px(top + 20)))
+        self.assertEqual(len(app.selected), 1)
+        with patch.object(app.order, "arrange") as arrange:
+            self.drag("b", "b")
+            arrange.assert_not_called()
+
+    def test_drag_stays_in_section_and_reorders_pins(self):
+        app = self.app
+        for key in "cd":
+            app.toggle_task_pin(key)
+        self.assertEqual(self.keys(), list("cdab"))
+        app.toggle_edit()
+        self.drag("c", "b")  # Past the end of the pinned section: it stops at the last pin.
+        self.assertEqual(self.keys(), list("dcab"))
+        pins = PinnedTasks(self.folder / "pinned.json")
+        self.assertLess(pins.order("d"), pins.order("c"))
+        self.assertFalse((self.folder / "order.json").exists())
+        self.drag("b", "c")
+        self.assertEqual(self.keys(), list("dcba"))
+        app.toggle_edit()
+        app.pet = MagicMock()
+        app.tasks = [Task(k, title=k, state="active", last=time.time()) for k in "abcd"]
+        with patch.dict(self.globals, {"MENU": True}):
+            app.announce(app.tasks)
+        self.assertEqual([row["key"] for row in app.pet.tasks.call_args[0][1]], list("dcba"))

@@ -20,7 +20,7 @@ import claude_hooks
 import monitor_hook
 import opener
 import pet
-from monitor import HiddenTasks, PinnedTasks, Settings, Task
+from monitor import HiddenTasks, PinnedTasks, Settings, Task, TaskOrder
 
 KEY = "00000000-0000-0000-0000-000000000002"
 ROOT = Path(__file__).resolve().parent
@@ -285,6 +285,7 @@ class DashboardWindowsTest(Base):
         app.settings.values["notify"] = False
         app.seen, app.pet = None, MagicMock()
         app.pins = PinnedTasks(self.dir / "pinned.json")
+        app.order = TaskOrder(self.dir / "order.json")
         now = __import__("time").time()
         app.announce([Task("claude:" + KEY, state="active", project="app", title="펫 만들기", start=now, last=now)])
         summary, items = app.pet.tasks.call_args.args
