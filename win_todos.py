@@ -1,0 +1,284 @@
+"""Windows-only checklist, stored separately from AI sessions."""
+from datetime import date, timedelta
+import json
+import tkinter as tk
+from tkinter import messagebox, simpledialog
+
+from monitor import PREFERENCES
+from win_entry import WindowsEntry
+
+BG, PAPER, INK, MUTED = "#F1F4F8", "#FFFFFF", "#172439", "#5C6C80"
+LINE, TEAL = "#DDE5ED", "#007968"
+
+
+class TodoEditDialog(simpledialog.Dialog):
+    """Use the same single-line native control for creating and editing tasks."""
+    def __init__(self, app, text):
+        self.app = app
+        self.original = text
+        super().__init__(app.root, "할 일 수정")
+
+    def body(self, master):
+        px = self.app.px
+        self.resizable(False, False)
+        self.configure(bg=BG)
+        master.configure(bg=BG, padx=px(12), pady=px(8))
+        tk.Label(master, text="할 일", font=self.app.typeface(13, True),
+                 bg=BG, fg=INK).pack(anchor="w", pady=(0,px(6)))
+        border = tk.Frame(master, bg=PAPER, highlightbackground=TEAL, highlightthickness=1)
+        border.pack(fill="x")
+        self.entry = WindowsEntry(border, self.app, self.ok, cancel=self.cancel, initial=self.original)
+        self.entry.configure(width=px(302), height=px(30))
+        self.entry.pack(padx=px(10), pady=px(5))
+        return self.entry
+
+    def buttonbox(self):
+        px = self.app.px
+        buttons = tk.Frame(self, bg=BG)
+        buttons.pack(anchor="e", padx=px(17), pady=(0,px(14)))
+        for label, action, bg, fg in (("취소", self.cancel, PAPER, MUTED),
+                                      ("저장", self.ok, TEAL, PAPER)):
+            tk.Button(buttons, text=label, command=action, font=self.app.typeface(13, True),
+                      bg=bg, fg=fg, activebackground=bg, activeforeground=fg,
+                      width=7, pady=px(5), relief="flat", cursor="hand2").pack(side="left", padx=(px(8),0))
+        self.bind("<Escape>", self.cancel)
+        self.bind("<Return>", self.ok)
+
+    def validate(self):
+        self.entry.finish_composition()
+        self.value = self.entry.get().strip()
+        return bool(self.value)
+
+    def apply(self):
+        self.result = self.value
+
+
+class TodoPanel:
+    def __init__(self, dashboard, folder=None):
+        self.app = dashboard
+        self.folder = folder or PREFERENCES.parent / "todos"
+        self.day = self.today = date.today()
+        self.items = []
+        self.history = []
+        self.drafts = {}
+        self.offset = 0
+        self.size = None
+        self.loaded = False
+        self.panel = tk.Canvas(dashboard.canvas, bg=BG, highlightthickness=0)
+        self.rows = tk.Canvas(self.panel, bg=BG, highlightthickness=0)
+        self.entry = WindowsEntry(self.panel, dashboard, self.add)
+        self.strike = dashboard.typeface(14,False).copy()
+        self.strike.configure(overstrike=True)
+        self.menu = tk.Menu(self.panel, tearoff=False)
+        self.panel.bind("<Button-1>", self.click)
+        self.panel.bind("<Motion>", lambda e: self.panel.config(cursor="hand2" if self.hit(e) else ""))
+        self.rows.bind("<Button-1>", self.row_click)
+        self.rows.bind("<Button-3>", self.row_menu)
+        self.rows.bind("<Motion>", lambda e: self.rows.config(cursor="hand2" if self.row_at(e) is not None else ""))
+
+    def show(self, width, height):
+        now = date.today()
+        if not self.loaded:
+            self.load(now)
+        elif now != self.today and self.day == self.today and not self.entry.composing and not self.entry.get():
+            self.load(now)
+        self.today = now
+        if self.size != (width, height):
+            self.size = width, height
+            self.panel.place(x=0, y=self.app.px(105), relwidth=1, height=self.app.px(height-105))
+            self.draw()
+
+    def hide(self):
+        if self.size:
+            self.entry.finish_composition()
+            self.panel.place_forget()
+            self.size = None
+
+    def load(self, day):
+        path = self.folder / (day.isoformat() + ".json")
+        try:
+            items = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(items,list) or not all(
+                    isinstance(i,dict) and isinstance(i.get("text"),str) and isinstance(i.get("done"),bool)
+                    for i in items):
+                raise ValueError
+        except FileNotFoundError:
+            items = []
+        except (OSError, ValueError):
+            messagebox.showerror("오늘의 할 일", "저장한 목록을 읽지 못했습니다. 원본 파일은 그대로 유지됩니다.",
+                                 parent=self.app.root)
+            items = None
+        if self.loaded:
+            self.entry.finish_composition()
+            self.drafts[self.day] = self.entry.get()
+        self.day, self.path, self.loaded = day, path, True
+        self.items, self.history, self.offset = items or [], [], 0
+        self.locked = items is None
+        self.entry.replace_text(self.drafts.get(day,""), enabled=not self.locked)
+
+    def change_day(self, day):
+        self.load(day)
+        self.draw()
+        self.entry.focus_set()
+
+    def save(self, items, undo=False):
+        if self.locked:
+            return False
+        try:
+            self.folder.mkdir(parents=True, exist_ok=True)
+            temp = self.path.with_suffix(".tmp")
+            temp.write_text(json.dumps(items,ensure_ascii=False),encoding="utf-8")
+            temp.replace(self.path)
+        except OSError:
+            messagebox.showerror("오늘의 할 일","변경 사항을 저장하지 못했습니다.",parent=self.app.root)
+            return False
+        if undo:
+            self.history.pop()
+        else:
+            self.history = self.history[-29:] + [self.items]
+        self.items = items
+        self.draw()
+        return True
+
+    def undo(self):
+        if self.history:
+            self.save(self.history[-1], undo=True)
+
+    def add(self, event=None):
+        self.entry.finish_composition()
+        value = self.entry.get().strip()
+        if value and self.save([*self.items, {"text":value, "done":False}]):
+            self.entry.replace_text("")
+            self.scroll(self.total)
+        self.entry.focus_set()
+        return "break"
+
+    def toggle(self, index):
+        items = self.items.copy()
+        items[index] = {**items[index], "done":not items[index]["done"]}
+        self.save(items)
+
+    def edit(self, index):
+        if self.items[index]["done"]:
+            return
+        day = self.day
+        value = TodoEditDialog(self.app, self.items[index]["text"]).result
+        if day == self.day and value and value.strip():
+            items = self.items.copy()
+            items[index] = {"text":value.strip(), "done":False}
+            self.save(items)
+
+    def hit(self, event):
+        x,y = event.x/self.app.scale, event.y/self.app.scale
+        return next((fn for l,t,r,b,fn in self.actions if l<=x<=r and t<=y<=b), None)
+
+    def click(self, event):
+        fn = self.hit(event)
+        if fn:
+            fn()
+
+    def row_at(self, event):
+        if not 15 <= event.x/self.app.scale <= self.size[0]-15:
+            return None
+        return next((i for top,bottom,i in self.bounds if top<=event.y<=bottom),None)
+
+    def row_click(self, event):
+        i = self.row_at(event)
+        if i is None:
+            return
+        if event.x <= self.app.px(61):
+            self.toggle(i)
+        elif event.x >= self.app.px(self.size[0]-57):
+            self.row_menu(event)
+        elif not self.items[i]["done"]:
+            self.edit(i)
+
+    def row_menu(self,event):
+        i = self.row_at(event)
+        if i is None:
+            return
+        self.menu.delete(0,"end")
+        self.menu.add_command(label="수정", state="disabled" if self.items[i]["done"] else "normal",
+                              command=lambda: self.edit(i))
+        self.menu.add_command(label="목록에서 삭제", command=lambda: self.save(self.items[:i]+self.items[i+1:]))
+        try:
+            self.menu.tk_popup(event.x_root,event.y_root)
+        finally:
+            self.menu.grab_release()
+
+    def draw(self):
+        app, c = self.app, self.panel
+        w,h = self.size
+        h -= 105
+        px = app.px
+        c.delete("all")
+        self.actions = []
+        def button(x,y,width,label,fn,bg=PAPER,fg=INK):
+            app.box(c,x,y,x+width,y+32,bg,8,LINE if bg==PAPER else "")
+            app.text(c,x+width/2,y+16,label,13,fg,True,"center")
+            self.actions.append((x,y,x+width,y+32,fn))
+        d = self.day
+        button(16,6,30,"‹",lambda: self.change_day(d-timedelta(days=1)))
+        label = f"{d.month}월 {d.day}일 ({'월화수목금토일'[d.weekday()]})"
+        app.text(c,104,21,label,14,INK,True,"center")
+        button(162,6,30,"›",lambda: self.change_day(d+timedelta(days=1)))
+        if d != date.today():
+            button(198,6,44,"오늘",lambda: self.change_day(date.today()),"#DDF6EF",TEAL)
+        done = sum(i["done"] for i in self.items)
+        count = len(self.items)
+        app.text(c,w-17,22,f"{done} / {count} 완료",13,TEAL,True,"e")
+        app.box(c,16,48,w-16,53,LINE,2)
+        if done:
+            app.box(c,16,48,16+(w-32)*done/count,53,TEAL,2)
+        app.box(c,16,66,w-99,108,PAPER,9,"#B7CEC9")
+        self.entry.place(x=px(28),y=px(72),height=px(30),width=px(w-142))
+        button(w-90,71,74,"＋ 추가",self.add,TEAL,PAPER)
+        self.viewport = h-160
+        self.rows.place(x=0,y=px(120),width=px(w),height=px(self.viewport))
+        app.text(c,17,h-20,"Enter로 추가  ·  항목을 클릭해 수정",12,MUTED)
+        if self.history:
+            app.text(c,w-17,h-20,"실행 취소  Ctrl+Z",12,TEAL,True,"e")
+            self.actions.append((w-145,h-37,w-10,h,self.undo))
+        self.draw_rows()
+
+    def scroll(self, delta):
+        self.offset = max(0,min(self.offset+delta,self.total-self.viewport))
+        self.draw_rows()
+
+    def draw_rows(self):
+        app, c = self.app, self.rows
+        px, w = app.px, self.size[0]
+        c.delete("all")
+        self.bounds = []
+        y = 0
+        for i,item in enumerate(self.items):
+            done = item["done"]
+            text = c.create_text(px(61),0,text=item["text"],anchor="nw",width=px(w-122),
+                                 font=self.strike if done else app.typeface(14,False),
+                                 fill="#81909C" if done else INK)
+            rect = c.bbox(text)
+            height = max(50,(rect[3]-rect[1])/app.scale+26)
+            cy = y+height/2
+            app.box(c,15,y+1,w-15,y+height,"#EAF0F3" if done else PAPER,10,LINE)
+            c.move(text,0,px(cy)-(rect[3]+rect[1])/2)
+            c.tag_raise(text)
+            app.box(c,29,cy-10,49,cy+10,TEAL if done else PAPER,5,TEAL if done else "#8B9CAF")
+            if done:
+                c.create_line(*map(px,(33,cy,38,cy+5,46,cy-5)),fill=PAPER,width=px(2))
+            app.text(c,w-37,cy-3,"…",17,MUTED,True,"center")
+            self.bounds.append((px(y),px(y+height),i))
+            y += height+8
+        self.total = y
+        self.offset = min(self.offset,max(0,y-self.viewport))
+        c.move("all",0,-px(self.offset))
+        self.bounds = [(l-px(self.offset),r-px(self.offset),i) for l,r,i in self.bounds]
+        if not self.items:
+            mid = self.viewport/2
+            app.text(c,w/2,mid-11,"목록을 읽지 못했습니다." if self.locked else "등록한 할 일이 없습니다.",
+                     15,INK,True,"center")
+            if not self.locked:
+                app.text(c,w/2,mid+16,"위 입력란에 할 일을 적고 Enter를 누르세요.",13,MUTED,False,"center")
+        if y > self.viewport:
+            thumb = max(20,self.viewport**2/y)
+            top = (self.viewport-thumb)*self.offset/(y-self.viewport)
+            app.box(c,w-9,top,w-5,top+thumb,"#B3C0CF",2)

@@ -1,6 +1,6 @@
 # AI 작업 현황 | Codex · Claude Code
 
-Codex와 Claude Code에 맡긴 작업을 한 창에서 확인하는 데스크톱 앱입니다. Cursor, GitHub Copilot, Gemini CLI, opencode, Aider, Orca, Herdr에서 실행한 작업도 함께 보여 줍니다(아래 [다른 AI 도구](#다른-ai-도구) 참고). 로컬 세션 기록을 읽어 진행 상태와 경과 시간을 보여 줍니다.
+Codex와 Claude Code에 맡긴 작업을 한 창에서 확인하는 데스크톱 앱입니다. Cursor, GitHub Copilot, Gemini CLI, opencode, Aider, Orca, Herdr에서 실행한 작업도 함께 보여 줍니다(아래 [다른 AI 도구](#다른-ai-도구) 참고). 로컬 세션 기록을 읽어 진행 상태와 경과 시간을 보여 줍니다. Windows에서는 직접 작성한 체크리스트도 함께 관리할 수 있습니다.
 
 ## 실행 방법
 
@@ -9,6 +9,12 @@ Python 3.11 이상과 Tkinter가 필요합니다. Homebrew로 설치한 Python�
 - Windows에서는 저장소를 내려받고 **Codex-실행.cmd**를 두 번 클릭하세요. 터미널에서는 `python dashboard.pyw`로 실행할 수 있습니다.
 - Mac에서는 저장소 폴더에서 `python3 dashboard.pyw`를 실행하세요. `python3 build_macos.py`로 **AI-Work-Monitor-macOS.zip**을 만들 수도 있습니다. 이 시험판은 Apple 개발자 서명과 공증을 받지 않았습니다. 자세한 내용은 [Mac 사용 안내](macos/사용%20안내.txt)를 참고하세요.
 - Mac에서는 마우스 오른쪽 버튼 대신 트랙패드 보조 클릭 또는 Control 클릭을 사용할 수 있습니다. 삭제 취소는 ⌘Z, 창 고정은 ⌘P, 작게 보기는 Control+M입니다.
+
+## 오늘의 할 일 (Windows)
+
+‘종료’ 오른쪽의 **오늘의 할 일** 탭에서 할 일을 입력하고 Enter를 누르세요. 체크하면 취소선이 표시되고 편집이 잠깁니다. 체크를 해제한 뒤 내용을 클릭하면 수정할 수 있습니다. 날짜 옆의 화살표로 다른 날짜의 목록을 열 수 있습니다.
+
+할 일과 완료 여부는 `%LOCALAPPDATA%\AIWorkMonitor\todos`에 날짜별 JSON 파일로 저장합니다. 이 목록은 AI 작업 건수에 포함되지 않습니다.
 
 ## AI 작업 목록 관리
 
@@ -149,7 +155,7 @@ Windows의 펫 창은 Tk로 그립니다. `pet.json` 형식의 펫과 Deskling �
 
 ## 기여 방법
 
-[이슈](https://github.com/joyh7680/AI-Work-Monitor/issues)에 오류를 보고할 때는 운영체제와 Python 버전, 오류를 재현하는 방법을 알려 주세요. 실제 대화 기록은 첨부하지 마세요. 화면을 캡처할 때는 프로젝트명과 대화 내용을 가려 주세요.
+[이슈](https://github.com/joyh7680/AI-Work-Monitor/issues)에 오류를 보고할 때는 운영체제와 Python 버전, 오류를 재현하는 방법을 알려 주세요. 실제 대화 기록이나 할 일 목록은 첨부하지 마세요. 화면을 캡처할 때는 프로젝트명과 대화 내용을 가려 주세요.
 
 코드를 수정했다면 저장소 폴더에서 `python -m unittest discover -v`로 테스트를 실행하고, 변경 사항과 테스트 결과를 풀 리퀘스트에 적어 주세요.
 
