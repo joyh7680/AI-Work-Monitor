@@ -18,8 +18,8 @@ INFO = {
     "CFBundleIdentifier": "local.aiworkmonitor.dashboard",
     "CFBundlePackageType": "APPL",
     "CFBundleInfoDictionaryVersion": "6.0",
-    "CFBundleShortVersionString": "1.1.0",
-    "CFBundleVersion": "2",
+    "CFBundleShortVersionString": "1.2.0",
+    "CFBundleVersion": "3",
     "CFBundleIconFile": "Monitor.icns",
     "NSHighResolutionCapable": True,
     # Other apps open the dashboard with aiworkmonitor://show?tab=attention.

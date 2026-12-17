@@ -2,6 +2,33 @@
 
 Codex와 Claude Code에 맡긴 작업을 한 창에서 확인하는 데스크톱 앱입니다. Cursor, GitHub Copilot, Gemini CLI, opencode, Aider, Orca, Herdr에서 실행한 작업도 함께 보여 줍니다(아래 [다른 AI 도구](#다른-ai-도구) 참고). 로컬 세션 기록을 읽어 진행 상태와 경과 시간을 보여 줍니다. Windows에서는 직접 작성한 체크리스트도 함께 관리할 수 있습니다.
 
+## 설치
+
+터미널에 아래 명령 한 줄을 붙여 넣으면 최신 릴리스를 내려받아 설치합니다. 이미 설치되어 있다면 같은 명령으로 업데이트합니다.
+
+Mac(터미널):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/joyh7680/AI-Work-Monitor/v1.2.0-beta.1/install.sh | bash
+```
+
+Windows(PowerShell):
+
+```powershell
+irm https://raw.githubusercontent.com/joyh7680/AI-Work-Monitor/v1.2.0-beta.1/install.ps1 | iex
+```
+
+설치 스크립트는 다음 순서로 동작합니다.
+
+1. Python 3.11 이상과 Tkinter가 있는지 확인합니다. 없으면 설치 명령을 알려 주고 멈춥니다. Mac에서는 `brew install python python-tk`, Windows에서는 `winget install Python.Python.3.13`으로 설치할 수 있습니다.
+2. [Releases](https://github.com/joyh7680/AI-Work-Monitor/releases) 페이지에서 시험판을 포함한 가장 최근 릴리스를 내려받습니다. 특정 버전을 설치하려면 `AIWM_VERSION=v1.2.0-beta.1`처럼 환경 변수로 버전을 지정하세요.
+3. 실행 중인 앱이 있으면 닫고 새 버전으로 바꿉니다. Mac에서는 `/Applications`에 설치하며, 이 폴더에 쓸 수 없으면 `~/Applications`에 설치합니다. Windows에서는 `%LOCALAPPDATA%\Programs\AI Work Monitor`에 설치하고 시작 메뉴와 바탕 화면에 바로 가기를 만듭니다. 바탕 화면 바로 가기가 필요 없다면 `$env:AIWM_NO_DESKTOP=1`을 먼저 실행하세요.
+4. 설치를 마치면 앱을 엽니다.
+
+설치 스크립트는 Claude Code 훅을 연결하지 않습니다. 훅이 필요하면 앱의 설정 메뉴에서 **Claude Code 훅 연결하기**를 선택하세요([정확한 상태: Claude Code 훅 연결](#정확한-상태-claude-code-훅-연결) 참고).
+
+직접 내려받으려면 [Releases](https://github.com/joyh7680/AI-Work-Monitor/releases) 페이지에서 Mac용 **AI-Work-Monitor-macOS.zip** 또는 Windows용 **AI-Work-Monitor-Windows.zip**을 받으세요. Mac 앱은 Apple 개발자 서명을 받지 않았으므로 브라우저로 받은 ZIP을 열면 macOS가 실행을 막을 수 있습니다. 설치 스크립트로 받은 앱에는 이 경고가 나타나지 않습니다. Windows용 ZIP은 압축을 푼 뒤 **Codex-실행.cmd**를 두 번 클릭해 실행합니다.
+
 ## 실행 방법
 
 Python 3.11 이상과 Tkinter가 필요합니다. Homebrew로 설치한 Python에는 Tkinter가 따로 필요하므로 `brew install python-tk@3.13`처럼 버전에 맞춰 설치하세요. Mac 앱은 Tkinter가 빠진 경우 설치할 명령을 알려 줍니다. Codex와 Claude Code 가운데 하나만 사용해도 됩니다.
