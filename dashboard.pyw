@@ -26,18 +26,28 @@ MAC = sys.platform == "darwin"
 WINDOWS = sys.platform == "win32"
 MENU = MAC or WINDOWS  # A menu bar or tray icon carries the pet's controls and the task list.
 TODO_TAB = -1
-BG, PAPER, INK, MUTED = "#F1F4F8", "#FFFFFF", "#172439", "#5C6C80"
-LINE, TEAL, AMBER, BLUE = "#DDE5ED", "#007968", "#A64E0E", "#285AB1"
-RED = "#D93A3A"  # Pinned tasks.
+BG = PAPER = "#FFFFFF"
+INK = "#1C1C1E"
+# Malgun Gothic renders thin, so Windows greys go one step darker.
+MUTED = "#6B6B70" if WINDOWS else "#7A7A80"
+FAINT = "#6B6B70" if WINDOWS else "#8A8A8F"
+LINE, EDGE, HOVER = "#ECEBE7", "#DDDCD7", "#F6F5F1"
+TEAL, MINT, AMBER, BLUE = "#1F7A5C", "#EDF5F1", "#C26410", "#2D5BA8"
+WARN = "#9A4A06"  # Warning notes, darker than the amber dot.
+RED = "#B3261E"  # Pinned section and deleting.
+PIN = "#D93A3A"
+ICON = "#6B6B70"
+UNDO = ("⌘Z" if MAC else "Ctrl+Z") + " 마지막 삭제 되돌리기"
 LABELS = {
-    "active": ("진행 중", TEAL, "#DDF6EF"),
-    "running": ("실행 중", TEAL, "#DDF6EF"),
-    "waiting": ("입력 대기", AMBER, "#FFF0D9"),
-    "stale": ("상태 확인", AMBER, "#FFF0D9"),
-    "done": ("응답 완료", BLUE, "#E8F0FF"),
-    "stopped": ("중단", MUTED, "#EBEFF4"),
+    "active": ("진행 중", TEAL),
+    "running": ("실행 중", BLUE),
+    "waiting": ("입력 대기", AMBER),
+    "stale": ("상태 확인", AMBER),
+    "done": ("응답 완료", "#A3A3A8"),
+    "stopped": ("중단", "#6B6B70"),
 }
 GROUP = {"active": 1, "running": 1, "waiting": 2, "stale": 2, "done": 3, "stopped": 3}
+SMALL, TABS_TOP, TABS_BOTTOM = 52, 56, 96  # Small bar height; the tab row under the header.
 TABS = {"all": 0, "active": 1, "attention": 2, "done": 3}
 PID_FILE = APP_DATA / "dashboard.pid"
 SHOW_REQUEST = APP_DATA / "show-request"
@@ -193,12 +203,15 @@ class Dashboard:
         self.loading = True
         self.results = queue.SimpleQueue()
         self.stop = threading.Event()
-        self.width, self.height = 464, 630
+        self.width, self.height = 484 if WINDOWS else 464, 630  # Malgun Gothic runs wider.
         self.fonts = {}
         self.buttons = []
+        self.tips = []  # Names shown under the icon buttons on hover.
+        self.tip = None
         self.cards = []
         self.pin_spots = []
         self.delete_spots = []
+        self.open_spots = []
         self.handle_spots = []
         root.title(TITLE)
         root.configure(bg=BG)
@@ -228,6 +241,7 @@ class Dashboard:
         self.canvas.bind("<Configure>", self.resize)
         self.canvas.bind("<Button-1>", self.button_click)
         self.canvas.bind("<Motion>", self.button_hover)
+        self.canvas.bind("<Leave>", lambda e: self.set_tip(None))
         self.listing.bind("<Motion>", self.card_hover)
         self.listing.bind("<Leave>", lambda e: self.set_hover(None))
         self.listing.bind("<Button-1>", self.card_click)
@@ -546,9 +560,9 @@ class Dashboard:
             self.selected.clear()
             self.root.focus_set()
             self.normal_size = self.root.geometry().split("+")[0].split("-")[0]
-            self.root.minsize(self.px(380), self.px(110))
-            self.root.maxsize(self.root.winfo_screenwidth(), self.px(110))
-            self.root.geometry(f"{self.px(self.width)}x{self.px(110)}")
+            self.root.minsize(self.px(380), self.px(SMALL))
+            self.root.maxsize(self.root.winfo_screenwidth(), self.px(SMALL))
+            self.root.geometry(f"{self.px(self.width)}x{self.px(SMALL)}")
         else:
             self.root.maxsize(self.root.winfo_screenwidth(), self.root.winfo_screenheight())
             self.root.minsize(self.px(380), self.px(310))
@@ -575,6 +589,13 @@ class Dashboard:
 
     def button_hover(self, e):
         self.canvas.config(cursor="hand2" if self.button_at(e) else "")
+        x, y = e.x / self.scale, e.y / self.scale
+        self.set_tip(next((name for l,t,r,b,name in self.tips if l<=x<=r and t<=y<=b), None))
+
+    def set_tip(self, name):
+        if name != self.tip:
+            self.tip = name
+            self.render()
 
     def button_click(self, e):
         fn = self.button_at(e)
@@ -585,7 +606,7 @@ class Dashboard:
 
     def card_at(self, e):
         return next((key for top,bottom,key in self.cards
-                     if top <= e.y/self.scale <= bottom and 14 <= e.x/self.scale <= self.width-14), None)
+                     if top <= e.y/self.scale <= bottom and 0 <= e.x/self.scale <= self.width), None)
 
     def set_hover(self, key):
         if key != self.hover:
@@ -635,6 +656,7 @@ class Dashboard:
                     self.selected[fingerprint] = "manual"
                 self.render()
             return
+        self.set_hover(self.card_at(e))  # Lays out the row's pin, 열기 and 삭제 under the pointer.
         pin = self.pin_at(e)
         if pin:
             self.toggle_task_pin(pin)
@@ -745,19 +767,22 @@ class Dashboard:
         if task is None:
             return
         self.menu.delete(0, "end")
+        self.menu.add_command(label="작업 열기", command=lambda: self.open_task(task.key))
         self.menu.add_command(label="고정 해제" if task.key in self.pins else "위에 고정",
                               command=lambda: self.toggle_task_pin(task.key))
-        self.menu.add_command(label="목록에서 삭제", command=lambda: self.change_hidden([task]))
         if task.claude:
             self.menu.add_command(label="이어서 작업할 명령 복사", command=lambda: self.copy_resume(task.key))
+        self.menu.add_separator()
+        self.menu.add_command(label="목록에서 삭제", foreground=RED, command=lambda: self.change_hidden([task]))
         self.show_menu(e)
 
     def tab_menu(self, e):
-        if e.y / self.scale < 50:
+        left, top, right, bottom = self.finished_bounds
+        inside = left <= e.x/self.scale <= right and top <= e.y/self.scale <= bottom
+        if not inside and (self.small or e.y / self.scale < TABS_TOP):
             self.settings_menu(e)
             return
-        left, top, right, bottom = self.finished_bounds
-        if self.editing or not (left <= e.x/self.scale <= right and top <= e.y/self.scale <= bottom):
+        if self.editing or not inside:
             return
         # Keep the menu count and the deletion target fixed while new events arrive.
         finished = [task for task in self.finished if task.key not in self.pins]
@@ -880,109 +905,208 @@ class Dashboard:
         self.root.after(300 if self.loading else 1000, self.tick)
 
     def render(self):
+        self.paint()
+        self.draw_tip()
+
+    def paint(self):
         now = time.time()
         today = date.fromtimestamp(now)
         c, w, h = self.canvas, self.width, self.height
         c.delete("all")
         self.buttons.clear()
+        self.tips.clear()
         rows = [(task, self.status(task, now)) for task in self.visible()]
         self.finished = [t for t,s in rows if GROUP[s] == 3]
         counts = [len(rows)] + [sum(GROUP[s] == i for _,s in rows) for i in (1,2,3)]
-        self.box(c, 16, 14, 48, 46, "#103E43", 9)
-        for i, bar in enumerate((8, 18, 12)):
-            self.box(c, 23+i*7, 30-bar/2, 27+i*7, 30+bar/2, "#63E2C4", 2)
-        self.buttons.append((16, 14, 128, 46, "settings"))
-        self.text(c, 58, 29, "AI 작업", 19, INK, True)
-        color = AMBER if self.warning else (MUTED if self.loading else TEAL)
-        self.dot(c, 133, 31, 4, color)
-        header = ((w-184, 46, "숨기기", self.hide_window, False),
-                  (w-133, 52, "고정 중" if self.pinned else "창 고정", self.toggle_pin, self.pinned),
-                  (w-76, 60, "펼치기" if self.small else "작게 보기", self.toggle_size, False))
-        if self.editing:
-            header = ((w-96, 80, "편집 완료", self.toggle_edit, True),)
-        elif not self.small and self.tab != TODO_TAB:
-            header = ((w-231, 42, "편집", self.toggle_edit, False),) + header
-        if header[0][0] >= 192:
-            self.text(c, 143, 30, "확인 필요" if self.warning else ("연결 중" if self.loading else "실시간"),
-                      12, color, True, width=header[0][0]-149)
-        for x, width, label, action, on in header:
-            self.box(c, x, 14, x+width, 46, "#D7EEE9" if on else PAPER, 8, "" if on else LINE)
-            self.text(c, x+width/2, 30, label, 12, TEAL if on else MUTED, True, "center")
-            self.buttons.append((x,14,x+width,46,action))
-        self.box(c, 15, 58, w-15, 99, "#E3E9F0", 10)
-        todo_width = min(114, (w-36)*0.25) if self.todos else 0
-        step = (w-36-todo_width)/4
-        for i, label in enumerate(("전체", "진행 중", "확인 필요", "종료")):
-            x = 18 + step*i
-            if i == self.tab:
-                self.box(c, x, 61, x+step, 96, PAPER, 8, LINE)
-            color = (INK,TEAL,AMBER,BLUE)[i] if counts[i] or i == self.tab else MUTED
-            if i == 3:
-                self.finished_bounds = (x,58,x+step,99)
-                if self.flash:
-                    self.dot(c,x+step-8,68,3,BLUE)
-            count = "·" if self.loading else str(counts[i])
-            size = 11 if step < 74 else (12 if step < 90 else 13)
-            if self.typeface(size,True).measure(f"{label} {count}") > self.px(step-6):
-                self.text(c,x+step/2,70,label,11,color,True,"center")
-                self.text(c,x+step/2,86,count,11,color,True,"center")
-            else:
-                self.text(c, x+step/2, 78, f"{label} {count}", size, color, True, "center")
-            self.buttons.append((x,58,x+step,99,lambda index=i: self.select(index)))
+        if self.small or not self.editing:
+            self.drag = None
+        if self.small:
+            if self.todos:
+                self.todos.hide()
+            self.listing.place_forget()
+            self.draw_small(counts)
+            return
+        self.draw_header()
+        self.draw_tabs(counts)
         if self.todos:
-            start, end = w-18-todo_width, w-18
             if self.tab == TODO_TAB:
-                self.box(c,start,61,end,96,PAPER,8,LINE)
-            self.text(c,(start+end)/2,78,"오늘의 할 일",12 if w<440 else 13,TEAL,True,"center")
-            self.buttons.append((start,58,end,99,lambda: self.select(TODO_TAB)))
-            if self.tab == TODO_TAB and not self.small:
                 self.listing.place_forget()
                 self.todos.show(w,h)
                 return
             self.todos.hide()
-        if self.small or not self.editing:
-            self.drag = None
-        if self.small:
-            self.listing.place_forget()
-            return
         rows = [(t,s) for t,s in rows if not self.tab or GROUP[s]==self.tab]
-        top, footer_height = (146, 54) if self.editing else (106, 41)
+        top, footer_height = (TABS_BOTTOM+44, 62) if self.editing else (TABS_BOTTOM, 38)
         height = max(1, h-top-footer_height)
-        self.listing.place(x=0, y=self.px(top), width=self.px(w), height=self.px(height))
+        self.listing.place(x=0, y=self.px(top+1), width=self.px(w), height=self.px(height-1))
         if self.editing:
             self.draw_edit_controls(rows, today)
-        self.draw_rows(rows, height, now, today)
+        self.draw_rows(rows, height-1, now, today)
         if self.editing:
             return
+        c.create_line(0, self.px(h-38), self.px(w), self.px(h-38), fill=LINE)
         update = time.strftime("%H:%M:%S", time.localtime(self.checked))
-        footer = self.notice or self.warning or ("기록을 읽고 있습니다." if self.loading else f"최근 24시간  ·  {update} 갱신")
-        self.text(c, 17, h-20, footer, 12, TEAL if self.notice else AMBER if self.warning else MUTED, width=w-34)
+        footer = self.notice or self.warning or ("기록을 읽고 있습니다." if self.loading else f"최근 24시간 · {update} 갱신")
+        hint = self.typeface(11.5, False).measure(UNDO) / self.scale
+        self.text(c, w-20, h-19, UNDO, 11.5, FAINT, anchor="e")
+        self.text(c, 20, h-19, footer, 11.5, TEAL if self.notice else WARN if self.warning else MUTED,
+                  bool(self.notice), width=w-52-hint)
+
+    def draw_header(self):
+        c, w = self.canvas, self.width
+        if self.editing:
+            self.text(c, 20, 32, "작업 편집", 18, INK, True)
+            self.box(c, w-72, 16, w-14, 48, MINT, 8)
+            self.text(c, w-43, 32, "완료", 13, TEAL, True, "center")
+            self.buttons.append((w-72, 16, w-14, 48, self.toggle_edit))
+            return
+        self.text(c, 20, 32, "AI 작업", 18, INK, True)
+        title = 20 + self.typeface(18, True).measure("AI 작업") / self.scale
+        self.buttons.append((14, 12, title+4, 52, "settings"))
+        icons = [] if self.tab == TODO_TAB else [("편집", self.toggle_edit, "edit", False)]
+        icons += [("숨기기", self.hide_window, "hide", False),
+                  ("창 고정 켜짐" if self.pinned else "창 고정", self.toggle_pin, "window", self.pinned),
+                  ("작게 보기", self.toggle_size, "shrink", False)]
+        x = first = w - 14 - 36*len(icons) + 4
+        for name, action, kind, on in icons:
+            self.icon_button(c, x, 16, name, action, kind, on)
+            x += 36
+        color = AMBER if self.warning else (FAINT if self.loading else TEAL)
+        self.dot(c, title+14, 33, 3, color)
+        if first - title > 40:
+            self.text(c, title+21, 32, "확인 필요" if self.warning else ("연결 중" if self.loading else "실시간"),
+                      12, color, True, width=first-title-29)
+
+    # Icons on a 24-point grid, drawn at 18 points: edit, hide, window pin, shrink and expand.
+    ICONS = {
+        "edit": (((12,20),(21,20)), ((16.5,3.5),(19.5,6.5),(7,19),(3,20),(4,16),(16.5,3.5))),
+        "hide": (((2.5,2.5),(21.5,21.5)), ((6.7,6.7),(3.6,9.4),(2,12),(5,16.2),(12,19),(16.8,17.7)),
+                 ((10.6,5.1),(12,5),(18.5,7.6),(22,12),(20,14.8))),
+        "window": (((9,18),(5,18),(3,16),(3,6),(5,4),(19,4),(21,6),(21,10)),
+                   ((13.5,13),(20.5,13),(22,14.5),(22,18.5),(20.5,20),(13.5,20),(12,18.5),(12,14.5),(13.5,13))),
+        "shrink": (((4,14),(10,14),(10,20)), ((20,10),(14,10),(14,4)), ((14,10),(21,3)), ((3,21),(10,14))),
+        "expand": (((15,3),(21,3),(21,9)), ((9,21),(3,21),(3,15)), ((21,3),(14,10)), ((3,21),(10,14))),
+    }
+
+    def icon_button(self, c, x, y, name, action, kind, on):
+        hovered = self.tip == name
+        if on or hovered:
+            self.box(c, x, y, x+32, y+32, MINT if on else "#F2F1ED", 8)
+        color = TEAL if on else (INK if hovered else ICON)
+        for path in self.ICONS[kind]:
+            points = [self.px(n + (a - 12) * 0.75) for u, v in path for a, n in ((u, x+16), (v, y+16))]
+            c.create_line(*points, fill=color, width=max(1, self.px(1.6)), capstyle="round",
+                          joinstyle="round", smooth=kind == "hide")
+        self.buttons.append((x, y, x+32, y+32, action))
+        self.tips.append((x, y, x+32, y+32, name))
+
+    def draw_tip(self):
+        """The hovered icon button's name in a small dark label, since an icon alone can be unclear."""
+        spot = next((s for s in self.tips if s[4] == self.tip), None)
+        if spot is None:
+            return
+        c, (left, top, right, bottom, name) = self.canvas, spot
+        width = self.typeface(11.5, True).measure(name) / self.scale + 16
+        if self.small:  # Below would fall outside the one-line window, so it goes left of the icons.
+            x1, y1 = min(t[0] for t in self.tips) - 6 - width, (top + bottom) / 2 - 11
+        else:
+            x1, y1 = min(max(6, (left + right - width) / 2), self.width - 6 - width), bottom + 6
+        self.box(c, x1, y1, x1+width, y1+22, "#2B2B2E", 6)
+        self.text(c, x1+width/2, y1+11, name, 11.5, PAPER, True, "center")
+
+    def draw_tabs(self, counts):
+        c, w = self.canvas, self.width
+        todo = "오늘의 할 일" if self.todos else None
+        for size in (13.5, 12.5, 11.5):
+            parts = []
+            for i, name in enumerate(("전체", "진행 중", "확인 필요", "종료")):
+                count = " " + ("·" if self.loading else str(counts[i]))
+                parts.append((name, count, self.typeface(size, i == self.tab).measure(name) / self.scale,
+                              self.typeface(size, False).measure(count) / self.scale))
+            todo_width = self.typeface(size, self.tab == TODO_TAB).measure(todo) / self.scale + 16 if todo else 0
+            gap = min(20, (w - 40 - todo_width - sum(p[2] + p[3] for p in parts)) / 3)
+            if gap >= 10:
+                break
+        mid = (TABS_TOP + TABS_BOTTOM) / 2
+        c.create_line(0, self.px(TABS_BOTTOM), self.px(w), self.px(TABS_BOTTOM), fill=LINE)
+        x = 20
+        for i, (name, count, name_width, count_width) in enumerate(parts):
+            active = i == self.tab
+            self.text(c, x, mid, name, size, INK if active else "#6B6B70", active)
+            self.text(c, x+name_width, mid, count, size, AMBER if i == 2 and counts[2] and not self.loading else "#9A9AA0")
+            end = x + name_width + count_width
+            if active:
+                c.create_rectangle(*map(self.px, (x, TABS_BOTTOM-2, end, TABS_BOTTOM)), fill=INK, outline="")
+            bounds = (x - gap/2, TABS_TOP, end + gap/2, TABS_BOTTOM)
+            if i == 3:
+                self.finished_bounds = bounds
+                if self.flash:
+                    self.dot(c, end+5, mid-7, 3, BLUE)
+            self.buttons.append(bounds + (lambda index=i: self.select(index),))
+            x = end + gap
+        if todo:
+            start, active = w - 20 - todo_width + 16, self.tab == TODO_TAB
+            self.text(c, start, mid, todo, size, TEAL, active)
+            if active:
+                c.create_rectangle(*map(self.px, (start, TABS_BOTTOM-2, w-20, TABS_BOTTOM)), fill=TEAL, outline="")
+            self.buttons.append((max(start-8, x-gap/2), TABS_TOP, w-12, TABS_BOTTOM, lambda: self.select(TODO_TAB)))
+
+    def draw_small(self, counts):
+        """The one-line bar: counts that open their tab, then hide, window pin and expand."""
+        c, w, mid = self.canvas, self.width, SMALL / 2
+        x = 18
+        for tab, word, dot, color, bold in ((1, "진행", BLUE, INK, True), (2, "확인", AMBER, WARN, True),
+                                            (3, "종료", "#B5B5BA", "#6B6B70", False)):
+            label = f"{word} {'·' if self.loading else counts[tab]}"
+            width = self.typeface(13, bold).measure(label) / self.scale
+            self.dot(c, x+4, mid, 4, AMBER if tab == 1 and self.warning else dot)
+            self.text(c, x+14, mid, label, 13, color, bold)
+            bounds = (x-6, 8, x+20+width, SMALL-8)
+            self.buttons.append(bounds + (lambda t=tab: self.select(t),))
+            if tab == 3:
+                self.finished_bounds = bounds
+            x += 28 + width
+        icons = (("숨기기", self.hide_window, "hide", False),
+                 ("창 고정 켜짐" if self.pinned else "창 고정", self.toggle_pin, "window", self.pinned),
+                 ("펼치기", self.toggle_size, "expand", False))
+        for i, (name, action, kind, on) in enumerate(icons):
+            self.icon_button(c, w - 10 - 36*(3-i) + 4, mid-16, name, action, kind, on)
 
     def checkbox(self, c, x, y, checked, partial=False, enabled=True):
         fill = TEAL if checked or partial else PAPER
-        self.box(c, x-9, y-9, x+9, y+9, fill, 5, "" if checked or partial else "#8798AB" if enabled else LINE)
-        if checked or partial:
-            points = (x-5,y, x-1,y+4, x+5,y-4) if checked else (x-5,y, x+5,y)
-            c.create_line(*map(self.px, points), fill=PAPER, width=self.px(2))
+        self.box(c, x-8, y-8, x+8, y+8, fill, 4, "" if checked or partial else "#B5B5BA" if enabled else LINE)
+        if checked:
+            c.create_line(*map(self.px, (x-4.5, y, x-1.5, y+3, x+4.5, y-3.5)), fill=PAPER,
+                          width=max(1, self.px(2)), capstyle="round", joinstyle="round")
+        elif partial:
+            c.create_line(*map(self.px, (x-4, y, x+4, y)), fill=PAPER, width=max(1, self.px(2)), capstyle="round")
 
     def draw_edit_controls(self, rows, today):
         c, w, h = self.canvas, self.width, self.height
+        top = TABS_BOTTOM
         eligible, yesterday = self.sync_selection(rows, today)
         checked = bool(eligible) and eligible <= self.selected.keys()
-        self.checkbox(c, 37, 124, checked, bool(eligible & self.selected.keys()), bool(eligible))
-        self.text(c, 55, 124, "전체 선택", 13, INK if eligible else MUTED, True)
+        self.checkbox(c, 28, top+22, checked, bool(eligible & self.selected.keys()), bool(eligible))
+        self.text(c, 46, top+22, "전체 선택", 13, INK if eligible else FAINT, True)
         if eligible:
-            self.buttons.append((15,105,120,143,lambda: self.select_many(eligible, "all")))
-        self.box(c, w-155, 107, w-15, 141, PAPER if yesterday else BG, 8, LINE)
-        self.text(c, w-85, 124, f"어제 항목 선택 ({len(yesterday)})", 12, BLUE if yesterday else MUTED, True, "center")
+            self.buttons.append((14, top+4, 52+self.typeface(13, True).measure("전체 선택")/self.scale, top+40,
+                                 lambda: self.select_many(eligible, "all")))
+        label = f"어제 항목 {len(yesterday)}개 선택"
+        width = self.typeface(12, True).measure(label) / self.scale + 22
+        self.box(c, w-16-width, top+8, w-16, top+36, PAPER if yesterday else HOVER, 14, EDGE)
+        self.text(c, w-16-width/2, top+22, label, 12, BLUE if yesterday else FAINT, True, "center")
         if yesterday:
-            self.buttons.append((w-155,107,w-15,141,lambda: self.select_many(yesterday, "yesterday")))
-        self.text(c, 17, h-27, f"{len(self.selected)}개 선택됨", 14, TEAL if self.selected else MUTED, True)
-        self.text(c, 112, h-27, "고정·진행 중은 개별 선택", 11, MUTED, width=w-244)
-        self.box(c, w-115, h-45, w-15, h-9, "#C43843" if self.selected else "#E3E9F0", 9)
-        self.text(c, w-65, h-27, "선택 삭제", 13, PAPER if self.selected else MUTED, True, "center")
+            self.buttons.append((w-16-width, top+8, w-16, top+36, lambda: self.select_many(yesterday, "yesterday")))
+        c.create_line(0, self.px(top+44), self.px(w), self.px(top+44), fill=LINE)
+        c.create_line(0, self.px(h-62), self.px(w), self.px(h-62), fill=LINE)
+        self.text(c, 20, h-41, f"{len(self.selected)}개 선택됨", 14, INK if self.selected else FAINT, True)
+        self.text(c, 20, h-21, "고정한 작업과 진행 중인 작업은 직접 선택하세요.", 11.5, MUTED, width=w-138)
+        self.box(c, w-110, h-49, w-14, h-13, RED if self.selected else LINE, 9)
+        self.text(c, w-62, h-31, "선택 삭제", 13.5, PAPER if self.selected else FAINT, True, "center")
         if self.selected:
-            self.buttons.append((w-115,h-45,w-15,h-9,self.delete_selected))
+            self.buttons.append((w-110, h-49, w-14, h-13, self.delete_selected))
+
+    def row_height(self, state):
+        return 60 if self.editing or GROUP[state] == 3 else 78
 
     def draw_rows(self, rows, height, now, today):
         c, w = self.listing, self.width
@@ -990,6 +1114,7 @@ class Dashboard:
         self.cards.clear()
         self.pin_spots.clear()
         self.delete_spots.clear()
+        self.open_spots.clear()
         self.handle_spots.clear()
         if not rows:
             self.offset = 0
@@ -999,15 +1124,13 @@ class Dashboard:
                 msg = "작업을 불러오고 있습니다."
             elif not self.tab and self.hidden.last_hidden(self.tasks):
                 msg = "모든 작업을 목록에서 삭제했습니다."
-            self.text(c,w/2,height/2,self.warning or msg,14,MUTED,True,"center")
+            self.text(c, w/2, height/2, self.warning or msg, 13.5, WARN if self.warning else FAINT, False,
+                      "center", width=w-40)
             return
 
         def section(row):
             task = row[0]
             return None if task.key in self.pins else date.fromtimestamp(task.last)
-
-        def card_height(state):
-            return 106 if GROUP[state] != 3 else 79
 
         def sort_key(row):
             task, state = row
@@ -1015,94 +1138,95 @@ class Dashboard:
             stamp = task.start if state == "active" else task.last
             return self.pins.order(task.key), -day.toordinal(), self.order.order(task.key), GROUP[state], -stamp
 
+        head = 34
         rows.sort(key=sort_key)
         groups = [(day, list(items)) for day, items in groupby(rows, section)]
         headings = {None: "고정", today: "오늘", today - timedelta(days=1): "어제"}
-        total = 28 * len(groups) + sum(card_height(s) + 9 for _,s in rows) - 9
+        total = head * len(groups) + sum(self.row_height(s) for _,s in rows) + 8
         self.offset = min(self.offset, max(0, total-height))
         y = -self.offset
         drag = self.drag
         lifted = None
         for day, items in groups:
             if drag and day == drag["section"] and any(t.key == drag["key"] for t, _ in items):
-                # Slot the dragged card where its middle now is; the rest of the section closes up.
+                # Slot the dragged row where its middle now is; the rest of the section closes up.
                 lifted = next(row for row in items if row[0].key == drag["key"])
                 others = [row for row in items if row is not lifted]
-                middle = drag["y"] - drag["grab"] + card_height(lifted[1]) / 2
-                index, top = 0, y + 28
+                middle = drag["y"] - drag["grab"] + self.row_height(lifted[1]) / 2
+                index, top = 0, y + head
                 for row in others:
-                    bottom = top + card_height(row[1])
+                    bottom = top + self.row_height(row[1])
                     if (top + bottom) / 2 < middle:
                         index += 1
-                    top = bottom + 9
+                    top = bottom
                 drag.setdefault("start", [t.key for t, _ in items])
                 items = others[:index] + [lifted] + others[index:]
                 drag["order"] = [t.key for t, _ in items]
             if y >= height:
                 break
-            if y+28 > 0:
+            if y+head > 0:
                 name = headings.get(day) or day.strftime("%m월 %d일")
-                title = f"{name}  {len(items)}건"
-                self.text(c, 17, y+12, title, 12, RED if day is None else MUTED, True)
-                left = 28 + self.typeface(12, True).measure(title) / self.scale
-                c.create_line(*map(self.px, (left, y+12, w-16, y+12)), fill=LINE)
-            y += 28
+                self.text(c, 20, y+23, f"{name}  {len(items)}", 11.5, RED if day is None else FAINT, True)
+            y += head
             for task, state in items:
                 if y >= height:
                     break
-                bottom = y + card_height(state)
+                bottom = y + self.row_height(state)
                 if bottom > 0:
                     self.cards.append((y, bottom, task.key))
                     if lifted and task.key == lifted[0].key:
-                        self.box(c, 15, y+1, w-15, bottom-1, BG, 12, "#B3C0CF")  # The slot it will drop into.
+                        self.box(c, 8, y+2, w-8, bottom-2, HOVER, 8)  # The slot it will drop into.
                     else:
                         self.draw_card(c, task, state, now, y, bottom, day)
-                y = bottom + 9
+                y = bottom
         if lifted:
             top = drag["y"] - drag["grab"]
-            self.box(c, 18, top+5, w-12, top+card_height(lifted[1])+4, "#C9D3DE", 12)
-            self.draw_card(c, *lifted, now, top, top + card_height(lifted[1]), drag["section"])
+            bottom = top + self.row_height(lifted[1])
+            self.box(c, 10, top+3, w-6, bottom+3, "#E4E3DE", 10)
+            self.box(c, 8, top, w-8, bottom, PAPER, 10, EDGE)
+            self.draw_card(c, *lifted, now, top, bottom, drag["section"], True)
         if total > height:
             thumb = max(24,height*height/total)
             top = (height-thumb)*self.offset/(total-height)
-            self.box(c,w-9,top,w-5,top+thumb,"#B3C0CF",2)
+            self.box(c,w-6,top,w-3,top+thumb,"#D5D4CF",1.5)
 
     # A push pin standing upright around (0, 0): cap, body, flared collar, then the needle.
     PIN = ((-3.4,-7.5), (3.4,-7.5), (3.4,-6), (2.1,-6), (2.1,-1.2), (4.8,1.8), (-4.8,1.8), (-2.1,-1.2), (-2.1,-6), (-3.4,-6))
 
     def draw_pin(self, c, x, y, on, hover):
         """The push pin tilted 45 degrees, head to the upper right; red and filled when pinned."""
-        color = RED if on else ("#8798AB" if hover else "#A9B6C4")
+        color = PIN if on else ("#8A8A8F" if hover else "#C4C4C8")
         turn = lambda u, v: (self.px(x + (u - v) * 0.7071), self.px(y + (u + v) * 0.7071))
         c.create_line(*turn(0, 1.8), *turn(0, 8), fill=color, width=max(1, self.px(1.4)), capstyle="round")
         points = [n for u, v in self.PIN for n in turn(u, v)]
         c.create_polygon(*points, fill=color if on else "", outline=color, width=max(1, self.px(1.3)), joinstyle="round")
 
     def draw_handle(self, c, x, y, color):
-        """Three short lines a card is dragged by in edit mode."""
-        for dy in (-5, 0, 5):
-            c.create_line(*map(self.px, (x-7, y+dy, x+7, y+dy)), fill=color, width=max(1, self.px(2)), capstyle="round")
+        """Six dots a row is dragged by in edit mode."""
+        for dx in (-3, 3):
+            for dy in (-6, 0, 6):
+                self.dot(c, x+dx, y+dy, 1.6, color)
 
-    def draw_card(self, c, task, state, now, y, bottom, section=None):
+    def meta(self, c, x, y, parts, right):
+        """Status, source and project on one line, the later parts giving way first."""
+        for i, (text, color, bold) in enumerate(p for p in parts if p[0]):
+            if i:
+                text = "  ·  " + text
+            if right - x < 24:
+                return
+            self.text(c, x, y, text, 12, color, bold, width=right-x)
+            x += self.typeface(12, bold).measure(text) / self.scale
+
+    def draw_card(self, c, task, state, now, y, bottom, section=None, lifted=False):
         w = self.width
-        label, color, tint = LABELS[state]
+        label, color = LABELS[state]
         new = state=="done" and task.key in self.flash
-        highlight = self.hover == task.key or new
         selected = task.fingerprint in self.selected
-        dragged = bool(self.drag and self.drag["key"] == task.key)
-        fill = "#EAF8F5" if selected else "#F9FCFF" if highlight or dragged else PAPER
-        self.box(c,15,y+1,w-15,bottom-1,fill,12,TEAL if selected or dragged else color if highlight else LINE)
+        hovered = self.hover == task.key and not self.editing and not lifted
         pinned = task.key in self.pins
-        if pinned:
-            self.box(c,17,y+14,21,bottom-14,RED,2)
-        inset = 30 if self.editing else 0
-        if self.editing:
-            self.checkbox(c, 37, y+24, selected)
-        self.box(c,29+inset,y+13,105+inset,y+36,tint,7)
-        self.text(c,67+inset,y+24,label,12,color,True,"center")
-        source, tone = SOURCES.get(task.kind, (task.kind, MUTED))
-        x = 115 + inset + self.typeface(12, True).measure(source) / self.scale + 10
-        self.text(c,115+inset,y+24,source,12,tone,True)
+        if not lifted and (selected or hovered or new):
+            fill = "#F1F7F4" if selected else HOVER if hovered else "#F2F5FB"
+            c.create_rectangle(0, self.px(y), self.px(w), self.px(bottom), fill=fill, outline="")
         if state == "active":
             stamp = elapsed(now-task.start) + " 경과"
         elif state == "running":
@@ -1112,25 +1236,37 @@ class Dashboard:
         else:
             fmt = "%m/%d %H:%M" if pinned and date.fromtimestamp(now) != date.fromtimestamp(task.last) else "%H:%M"
             stamp = "방금 완료" if new else time.strftime(fmt, time.localtime(task.last))
-        # The pin sits just left of the time, so the project name gives way at narrow widths.
-        pin = w - 30 - self.typeface(12, new).measure(stamp) / self.scale - 16
-        if pin-x > 26:
-            self.text(c,x,y+24,task.project,12,MUTED,width=pin-x-14)
-        if not self.editing or pinned:
-            self.draw_pin(c, pin, y+24, pinned, self.hover == task.key)
-        if not self.editing:
-            self.pin_spots.append((pin-12, y+11, pin+12, y+37, task.key))
-        else:
+        source = SOURCES.get(task.kind, (task.kind,))[0]
+        if self.editing:
             middle = (y + bottom) / 2
-            self.draw_handle(c, w-36, middle, TEAL if dragged else "#8798AB")
-            self.handle_spots.append((w-56, middle-18, w-15, middle+18, task.key, section))
-        self.text(c,w-30,y+24,stamp,12,color if new else MUTED,new,"e")
-        self.text(c,30+inset,y+55,task.title,16,INK,True,width=w-(120 if self.editing else 114))
-        if not self.editing:
-            left, top, right, lower = w-72, y+42, w-25, y+67
-            self.box(c, left, top, right, lower, PAPER, 6, LINE)
-            self.text(c, (left+right)/2, (top+lower)/2, "삭제", 11, MUTED, True, "center")
-            self.delete_spots.append((left, top, right, lower))
+            dragged = bool(self.drag and self.drag["key"] == task.key)
+            self.checkbox(c, 28, middle, selected)
+            self.text(c, 50, middle-10, task.title, 14.5, INK, True, width=w-104)
+            self.meta(c, 50, middle+11, ((label, color, True), (task.project, MUTED, False), (stamp, MUTED, False)), w-54)
+            self.draw_handle(c, w-28, middle, TEAL if dragged else "#A8A8AD")
+            self.handle_spots.append((w-52, middle-20, w-4, middle+20, task.key, section))
+            return
+        self.dot(c, 24, y+21, 4, color)
+        # The right column holds the time, or 열기 and 삭제 on the hovered row; the pin stays beside it.
+        stamp_width = self.typeface(12, new).measure(stamp) / self.scale
+        buttons = [(word, self.typeface(12, False).measure(word) / self.scale + 18) for word in ("열기", "삭제")]
+        column = max(stamp_width, sum(b for _, b in buttons) + 4)
+        text_right = w - 16 - column - 30
+        pin = w - 16 - (sum(b for _, b in buttons) + 4 if hovered else stamp_width) - 14
+        self.draw_pin(c, pin, y+20, pinned, hovered)
+        self.pin_spots.append((pin-12, y+7, pin+12, y+33, task.key))
+        if hovered:
+            right = w - 16
+            for word, width in reversed(buttons):
+                left = right - width
+                self.box(c, left, y+9, right, y+33, PAPER, 6, EDGE)
+                self.text(c, (left+right)/2, y+21, word, 12, RED if word == "삭제" else "#3A3A3E", False, "center")
+                (self.delete_spots if word == "삭제" else self.open_spots).append((left, y+9, right, y+33))
+                right = left - 4
+        else:
+            self.text(c, w-16, y+20, stamp, 12, BLUE if new else FAINT, new, "e")
+        self.text(c, 42, y+20, task.title, 14.5, INK, True, width=text_right-42)
+        self.meta(c, 42, y+40, ((label, color, True), (source, MUTED, False), (task.project, MUTED, False)), text_right)
         if state == "active":
             note = task.note or "요청을 처리하고 있습니다."
         elif state == "running":
@@ -1143,7 +1279,7 @@ class Dashboard:
             note = f"{minutes}분 이상 새 기록이 없습니다. 대화에서 상태를 확인하세요."
         else:
             return
-        self.text(c,30+inset,y+82,note,13,MUTED if state in ("active", "running") else AMBER,width=w-61-inset)
+        self.text(c, 42, y+59, note, 12, MUTED if state in ("active", "running") else WARN, width=w-58)
 
 
 def main():
