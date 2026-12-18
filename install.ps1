@@ -15,21 +15,19 @@ $Dest = Join-Path $env:LOCALAPPDATA "Programs\$AppName"
 # iex로 실행하면 exit가 PowerShell 창을 닫으므로 throw로 멈춥니다.
 function Fail($Message) { throw "오류: $Message" }
 
-# 1. Python 3.11 이상과 Tkinter 확인, pythonw.exe 경로 얻기
-$Probe = 'import sys, tkinter; from pathlib import Path; assert sys.version_info >= (3, 11); tkinter.Tcl(); p = Path(sys.executable).with_name("pythonw.exe"); assert p.is_file(); print(p)'
-$Pythonw = $null
-foreach ($Candidate in @(@('py', '-3'), @('python'))) {
-    if (-not (Get-Command $Candidate[0] -ErrorAction SilentlyContinue)) { continue }
-    $PyArgs = @($Candidate | Select-Object -Skip 1) + @('-I', '-c', $Probe)
-    try { $Out = & $Candidate[0] @PyArgs 2>$null } catch { $Out = $null }
-    if ($LASTEXITCODE -eq 0 -and $Out) { $Pythonw = "$Out".Trim(); break }
+# 내장 Python을 포함하지 않은 이전 릴리스에서만 시스템 Python을 찾습니다.
+function Find-LegacyPython {
+    $Probe = 'import sys, tkinter; from pathlib import Path; assert sys.version_info >= (3, 11); tkinter.Tcl(); p = Path(sys.executable).with_name("pythonw.exe"); assert p.is_file(); print(p)'
+    foreach ($Candidate in @(@('py', '-3'), @('python'))) {
+        if (-not (Get-Command $Candidate[0] -ErrorAction SilentlyContinue)) { continue }
+        $PyArgs = @($Candidate | Select-Object -Skip 1) + @('-I', '-c', $Probe)
+        try { $Out = & $Candidate[0] @PyArgs 2>$null } catch { $Out = $null }
+        if ($LASTEXITCODE -eq 0 -and $Out) { return "$Out".Trim() }
+    }
+    Fail '이전 버전에는 내장 Python이 없습니다. Tcl/Tk가 포함된 Python 3.11 이상을 설치하거나 내장 Python이 포함된 버전을 선택하세요.'
 }
-if (-not $Pythonw) {
-    Fail "Tcl/Tk를 포함한 Python 3.11 이상이 필요합니다. 'winget install Python.Python.3.13'을 실행하거나 python.org에서 설치한 뒤 새 PowerShell 창에서 다시 실행하세요."
-}
-Write-Host "Python 확인: $Pythonw"
 
-# 2. 내려받을 릴리스 정하기
+# 1. 내려받을 릴리스 정하기
 $Tmp = Join-Path ([IO.Path]::GetTempPath()) ("aiwm-" + [Guid]::NewGuid())
 New-Item -ItemType Directory -Path $Tmp | Out-Null
 $Zip = Join-Path $Tmp 'app.zip'
@@ -50,8 +48,18 @@ try {
     Expand-Archive -Path $Zip -DestinationPath (Join-Path $Tmp 'unpacked') -Force
     $Source = Join-Path $Tmp "unpacked\$AppName"
     if (-not (Test-Path (Join-Path $Source 'dashboard.pyw'))) { Fail "ZIP 안에 '$AppName' 폴더가 없습니다." }
+    $Runtime = Join-Path $Source 'runtime'
+    if (Test-Path -LiteralPath $Runtime) {
+        if (-not (Test-Path -LiteralPath (Join-Path $Runtime 'pythonw.exe') -PathType Leaf) -or
+            -not (Test-Path -LiteralPath (Join-Path $Runtime 'python.exe') -PathType Leaf)) {
+            Fail 'ZIP에 내장 Python 실행 파일이 빠져 있습니다.'
+        }
+        $Pythonw = Join-Path $Dest 'runtime\pythonw.exe'
+    } else {
+        $Pythonw = Find-LegacyPython
+    }
 
-    # 3. 실행 중인 같은 앱(현황판과 알림 영역 아이콘)을 닫고 바꾸기
+    # 2. 실행 중인 같은 앱(현황판과 알림 영역 아이콘)을 닫고 바꾸기
     $Running = @(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($Dest) })
     if ($Running.Count) {
         Write-Host '실행 중인 앱을 닫습니다.'
@@ -65,7 +73,7 @@ try {
     Remove-Item $Tmp -Recurse -Force -ErrorAction SilentlyContinue
 }
 
-# 4. 시작 메뉴와 바탕 화면 바로 가기
+# 3. 시작 메뉴와 바탕 화면 바로 가기
 $Shell = New-Object -ComObject WScript.Shell
 $Links = @(Join-Path ([Environment]::GetFolderPath('Programs')) "$AppName.lnk")
 if (-not $env:AIWM_NO_DESKTOP) { $Links += Join-Path ([Environment]::GetFolderPath('Desktop')) "$AppName.lnk" }

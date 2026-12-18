@@ -15,12 +15,12 @@ curl -fsSL https://raw.githubusercontent.com/joyh7680/AI-Work-Monitor/v1.2.0-bet
 Windows(PowerShell):
 
 ```powershell
-irm https://raw.githubusercontent.com/joyh7680/AI-Work-Monitor/v1.2.0-beta.1/install.ps1 | iex
+irm https://raw.githubusercontent.com/joyh7680/AI-Work-Monitor/main/install.ps1 | iex
 ```
 
 설치 스크립트는 다음 순서로 동작합니다.
 
-1. Python 3.11 이상과 Tkinter가 있는지 확인합니다. 없으면 설치 명령을 알려 주고 멈춥니다. Mac에서는 `brew install python python-tk`, Windows에서는 `winget install Python.Python.3.13`으로 설치할 수 있습니다.
+1. Mac에서는 Python 3.11 이상과 Tkinter를 확인합니다. Windows에서는 새 배포 파일에 포함된 Python을 사용합니다. Python이 포함되기 전에 나온 Windows 릴리스는 별도로 설치한 Python을 사용합니다.
 2. [Releases](https://github.com/joyh7680/AI-Work-Monitor/releases) 페이지에서 시험판을 포함한 가장 최근 릴리스를 내려받습니다. 특정 버전을 설치하려면 `AIWM_VERSION=v1.2.0-beta.1`처럼 환경 변수로 버전을 지정하세요.
 3. 실행 중인 앱이 있으면 닫고 새 버전으로 바꿉니다. Mac에서는 `/Applications`에 설치하며, 이 폴더에 쓸 수 없으면 `~/Applications`에 설치합니다. Windows에서는 `%LOCALAPPDATA%\Programs\AI Work Monitor`에 설치하고 시작 메뉴와 바탕 화면에 바로 가기를 만듭니다. 바탕 화면 바로 가기가 필요 없다면 `$env:AIWM_NO_DESKTOP=1`을 먼저 실행하세요.
 4. 설치를 마치면 앱을 엽니다.
@@ -31,16 +31,16 @@ irm https://raw.githubusercontent.com/joyh7680/AI-Work-Monitor/v1.2.0-beta.1/ins
 
 ## 실행 방법
 
-Python 3.11 이상과 Tkinter가 필요합니다. Homebrew로 설치한 Python에는 Tkinter가 따로 필요하므로 `brew install python-tk@3.13`처럼 버전에 맞춰 설치하세요. Mac 앱은 Tkinter가 빠진 경우 설치할 명령을 알려 줍니다. Codex와 Claude Code 가운데 하나만 사용해도 됩니다.
+Mac에서 실행하거나 소스 코드에서 직접 실행하려면 Python 3.11 이상과 Tkinter가 필요합니다. Homebrew로 설치한 Python에는 `brew install python-tk@3.13`처럼 Python 버전에 맞는 Tkinter를 설치하세요. Codex와 Claude Code 가운데 하나만 사용해도 됩니다.
 
-- Windows에서는 **AI-Work-Monitor-Setup.exe**를 실행하고 **바탕 화면에 바로 가기 만들기**를 선택하면 설치 후 바탕화면에서 앱을 열 수 있습니다. 시작 메뉴에서도 **AI Work Monitor**를 검색해 실행할 수 있습니다. 설치 프로그램은 현재 Windows 사용자에게만 앱을 설치하며, 미리 설치한 Python 3.11 이상과 Tkinter를 사용합니다.
+- 64비트 Windows에서는 **AI-Work-Monitor-Setup.exe**를 실행한 뒤 시작 메뉴에서 **AI Work Monitor**를 검색해 열 수 있습니다. 설치 중 **바탕 화면에 바로 가기 만들기**를 선택하면 바탕화면에서도 열 수 있습니다. 새 설치 파일과 ZIP에 Python과 Tkinter가 포함되어 있어 따로 설치할 필요가 없습니다.
 - Windows에서 저장소를 직접 내려받았다면 **Codex-실행.cmd**를 두 번 클릭하세요. 터미널에서는 `python dashboard.pyw`로 실행할 수 있습니다.
 - Mac에서는 저장소 폴더에서 `python3 dashboard.pyw`를 실행하세요. `python3 build_macos.py`로 **AI-Work-Monitor-macOS.zip**을 만들 수도 있습니다. 이 시험판은 Apple 개발자 서명과 공증을 받지 않았습니다. 자세한 내용은 [Mac 사용 안내](macos/사용%20안내.txt)를 참고하세요.
 - Mac에서는 마우스 오른쪽 버튼 대신 트랙패드 보조 클릭 또는 Control 클릭을 사용할 수 있습니다. 삭제 취소는 ⌘Z, 창 고정은 ⌘P, 작게 보기는 Control+M입니다.
 
 ### Windows 설치 파일 만들기
 
-Windows에서 [Inno Setup](https://jrsoftware.org/inno-setup/downloads) 6.7 이상을 설치하고 `windows\AI-Work-Monitor.iss`를 열어 **Build → Compile**을 선택하세요. 명령줄에서는 `ISCC.exe windows\AI-Work-Monitor.iss`로 빌드할 수 있습니다. 설치 파일은 `dist\AI-Work-Monitor-Setup.exe`에 생성됩니다.
+Tcl/Tk가 포함된 Windows x64용 CPython 3.11 이상으로 `python build_windows_zip.py`를 실행하세요. `dist\AI-Work-Monitor-Windows.zip`과 설치 파일에 포함할 폴더를 생성합니다. [Inno Setup](https://jrsoftware.org/inno-setup/downloads) 6.7 이상에서 `windows\AI-Work-Monitor.iss`를 열고 **Build → Compile**을 선택하거나, 명령줄에서 `ISCC.exe windows\AI-Work-Monitor.iss`를 실행하세요. 설치 파일은 `dist\AI-Work-Monitor-Setup.exe`에 생성됩니다.
 
 ## 오늘의 할 일 (Windows)
 
