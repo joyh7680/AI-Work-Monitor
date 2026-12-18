@@ -64,8 +64,8 @@ class DashboardTest(unittest.TestCase):
                 app.card_click(SimpleNamespace(x=0, y=0))
                 opened.assert_not_called()
                 self.assertFalse(app.hidden.entries)
-                self.assertFalse(app.delete_spots)  # 열기 and 삭제 appear only on the hovered row.
-                app.set_hover(first.key)
+                self.assertIsNone(app.hover)
+                self.assertEqual(len(app.delete_spots), 2)
                 left, top, right, bottom = app.delete_spots[0]
                 x, y = app.px((left + right) / 2), app.px((top + bottom) / 2)
                 for stamp in (1000, 1100):
@@ -82,7 +82,6 @@ class DashboardTest(unittest.TestCase):
             first.state, first.last = "active", time.time()
             app.select(1)
             with patch.object(app, "open_task") as opened:
-                app.set_hover(first.key)
                 left, top, right, bottom = app.delete_spots[0]
                 app.card_click(SimpleNamespace(x=app.px((left + right) / 2), y=app.px((top + bottom) / 2)))
                 opened.assert_not_called()
@@ -515,22 +514,27 @@ class PinTaskTest(TaskListTestCase):
         app.render()
         self.assertFalse(app.listing.place_info())
 
-    def test_hovered_row_offers_open_and_delete(self):
+    def test_each_row_offers_delete_then_open_without_hover(self):
         app = self.make()
         app.width = 380
         app.render()
-        self.assertFalse(app.open_spots or app.delete_spots)
-        top, bottom, key = sorted(app.cards)[0]
-        app.card_hover(SimpleNamespace(x=app.px(100), y=app.px(top + 30)))
-        self.assertEqual(app.hover, key)
-        texts = {app.listing.itemcget(i, "text") for i in app.listing.find_all() if app.listing.type(i) == "text"}
-        self.assertTrue({"열기", "삭제"} <= texts)
-        (open_spot,), (delete_spot,) = app.open_spots, app.delete_spots
-        for left, ptop, right, pbottom in (open_spot, delete_spot):
-            self.assertTrue(top <= ptop and pbottom <= bottom and right <= app.width - 16)
-        self.assertLess(open_spot[2], delete_spot[0])
-        pin = next(s for s in app.pin_spots if s[4] == key)
-        self.assertLessEqual(pin[2], open_spot[0] + 2)  # The pin stays beside the buttons.
+        self.assertIsNone(app.hover)
+        self.assertEqual(len(app.open_spots), len(app.cards))
+        self.assertEqual(len(app.delete_spots), len(app.cards))
+        for (_, bottom, key), delete_spot, open_spot, pin in zip(
+                app.cards, app.delete_spots, app.open_spots, app.pin_spots):
+            self.assertEqual(open_spot[2], app.width - 16)
+            self.assertLess(delete_spot[2], open_spot[0])
+            self.assertEqual(delete_spot[3], open_spot[3])
+            self.assertLess(pin[3], open_spot[1])
+            self.assertEqual(open_spot[3], bottom - 8)
+            for spot, label in ((delete_spot, "삭제"), (open_spot, "열기")):
+                texts = {app.listing.itemcget(i, "text")
+                         for i in app.listing.find_overlapping(*map(app.px, spot))
+                         if app.listing.type(i) == "text"}
+                self.assertEqual(texts, {label}, key)
+        _, _, key = app.cards[0]
+        open_spot, delete_spot = app.open_spots[0], app.delete_spots[0]
         middle = lambda s: SimpleNamespace(x=app.px((s[0]+s[2])/2), y=app.px((s[1]+s[3])/2))
         with patch.object(app, "open_task") as open_task:
             app.card_click(middle(open_spot))
@@ -540,7 +544,8 @@ class PinTaskTest(TaskListTestCase):
         self.assertNotIn(key, [t.key for t in app.visible()])
         app.card_hover(SimpleNamespace(x=app.px(100), y=app.px(2000)))
         self.assertIsNone(app.hover)
-        self.assertFalse(app.delete_spots)
+        self.assertEqual(len(app.delete_spots), len(app.cards))
+        self.assertTrue(app.delete_spots)
 
     def test_menu_bar_lists_pinned_first(self):
         app = self.make()

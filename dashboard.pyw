@@ -656,7 +656,6 @@ class Dashboard:
                     self.selected[fingerprint] = "manual"
                 self.render()
             return
-        self.set_hover(self.card_at(e))  # Lays out the row's pin, 열기 and 삭제 under the pointer.
         pin = self.pin_at(e)
         if pin:
             self.toggle_task_pin(pin)
@@ -1106,7 +1105,9 @@ class Dashboard:
             self.buttons.append((w-110, h-49, w-14, h-13, self.delete_selected))
 
     def row_height(self, state):
-        return 60 if self.editing or GROUP[state] == 3 else 78
+        if self.editing:
+            return 60
+        return 80 if GROUP[state] == 3 else 100
 
     def draw_rows(self, rows, height, now, today):
         c, w = self.listing, self.width
@@ -1247,26 +1248,22 @@ class Dashboard:
             self.handle_spots.append((w-52, middle-20, w-4, middle+20, task.key, section))
             return
         self.dot(c, 24, y+21, 4, color)
-        # The right column holds the time, or 열기 and 삭제 on the hovered row; the pin stays beside it.
         stamp_width = self.typeface(12, new).measure(stamp) / self.scale
-        buttons = [(word, self.typeface(12, False).measure(word) / self.scale + 18) for word in ("열기", "삭제")]
-        column = max(stamp_width, sum(b for _, b in buttons) + 4)
-        text_right = w - 16 - column - 30
-        pin = w - 16 - (sum(b for _, b in buttons) + 4 if hovered else stamp_width) - 14
+        pin = w - 30 - stamp_width
         self.draw_pin(c, pin, y+20, pinned, hovered)
         self.pin_spots.append((pin-12, y+7, pin+12, y+33, task.key))
-        if hovered:
-            right = w - 16
-            for word, width in reversed(buttons):
-                left = right - width
-                self.box(c, left, y+9, right, y+33, PAPER, 6, EDGE)
-                self.text(c, (left+right)/2, y+21, word, 12, RED if word == "삭제" else "#3A3A3E", False, "center")
-                (self.delete_spots if word == "삭제" else self.open_spots).append((left, y+9, right, y+33))
-                right = left - 4
-        else:
-            self.text(c, w-16, y+20, stamp, 12, BLUE if new else FAINT, new, "e")
-        self.text(c, 42, y+20, task.title, 14.5, INK, True, width=text_right-42)
-        self.meta(c, 42, y+40, ((label, color, True), (source, MUTED, False), (task.project, MUTED, False)), text_right)
+        self.text(c, w-16, y+20, stamp, 12, BLUE if new else FAINT, new, "e")
+        self.text(c, 42, y+20, task.title, 14.5, INK, True, width=pin-58)
+        self.meta(c, 42, y+40, ((label, color, True), (source, MUTED, False), (task.project, MUTED, False)), pin-16)
+
+        right = w - 16
+        button_top, button_bottom = bottom - 32, bottom - 8
+        for word, fill, spots in (("열기", "#3A3A3E", self.open_spots), ("삭제", RED, self.delete_spots)):
+            left = right - self.typeface(12, False).measure(word) / self.scale - 18
+            self.box(c, left, button_top, right, button_bottom, PAPER, 6, EDGE)
+            self.text(c, (left+right)/2, bottom-20, word, 12, fill, False, "center")
+            spots.append((left, button_top, right, button_bottom))
+            right = left - 4
         if state == "active":
             note = task.note or "요청을 처리하고 있습니다."
         elif state == "running":
