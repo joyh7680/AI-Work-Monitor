@@ -9,7 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from monitor import HiddenTasks, PinnedTasks, Settings, Task
+from monitor import HiddenTasks, PinnedTasks, Settings, Task, TaskOrder
 
 
 class DashboardTest(unittest.TestCase):
@@ -24,6 +24,7 @@ class DashboardTest(unittest.TestCase):
         with patch("threading.Thread.start"), patch.object(root, "after"), patch.dict(cls.__init__.__globals__, {
                 "HiddenTasks": lambda: HiddenTasks(path), "Settings": lambda: Settings(folder / "settings.json"),
                 "PinnedTasks": lambda: PinnedTasks(folder / "pinned.json"), "MENU": False,
+                "TaskOrder": lambda: TaskOrder(folder / "order.json"),
                 "APP_DATA": folder, "PID_FILE": folder / "pid", "SHOW_REQUEST": folder / "show",
                 "STATE_FILE": folder / "state.json"}):
             app = cls(root)
@@ -63,6 +64,8 @@ class DashboardTest(unittest.TestCase):
                 app.card_click(SimpleNamespace(x=0, y=0))
                 opened.assert_not_called()
                 self.assertFalse(app.hidden.entries)
+                self.assertFalse(app.delete_spots)  # 열기 and 삭제 appear only on the hovered row.
+                app.set_hover(first.key)
                 left, top, right, bottom = app.delete_spots[0]
                 x, y = app.px((left + right) / 2), app.px((top + bottom) / 2)
                 for stamp in (1000, 1100):
@@ -79,6 +82,7 @@ class DashboardTest(unittest.TestCase):
             first.state, first.last = "active", time.time()
             app.select(1)
             with patch.object(app, "open_task") as opened:
+                app.set_hover(first.key)
                 left, top, right, bottom = app.delete_spots[0]
                 app.card_click(SimpleNamespace(x=app.px((left + right) / 2), y=app.px((top + bottom) / 2)))
                 opened.assert_not_called()
@@ -117,13 +121,15 @@ class DashboardTest(unittest.TestCase):
                 self.assertNotIn(app.undo, [button[4] for button in app.buttons])
                 top, bottom, _ = app.cards[0]
                 app.card_menu(SimpleNamespace(x=app.px(50), y=app.px((top+bottom)/2), x_root=0, y_root=0))
-                self.assertEqual([app.menu.entrycget(i, "label") for i in range(app.menu.index("end")+1)],
-                                 ["위에 고정", "목록에서 삭제"])
+                self.assertEqual([app.menu.entrycget(i, "label") for i in range(app.menu.index("end")+1)
+                                  if app.menu.type(i) != "separator"], ["작업 열기", "위에 고정", "목록에서 삭제"])
                 app.hidden = HiddenTasks(path)
                 app.undo()
                 self.assertEqual(app.hidden.entries, {previous.fingerprint})
                 app.select(3)
                 app.toggle_size()
+                left, top, right, bottom = app.finished_bounds  # The 종료 count on the one-line bar.
+                event = SimpleNamespace(x=app.px((left+right)/2), y=app.px((top+bottom)/2), x_root=0, y_root=0)
                 app.tab_menu(event)
                 app.menu.invoke(0)
                 app.tab_menu(event)
@@ -163,16 +169,36 @@ class HideWindowTest(unittest.TestCase):
             for small in (False, True):
                 app.width, app.small = width, small
                 app.render()
-                header = sorted(b for b in app.buttons if b[1] == 14 and b[4] != "settings")
-                self.assertEqual(len(header), 3 if small else 4)
-                self.assertGreaterEqual(header[0][0], 144)  # Status dot remains at narrow widths.
-                if not small:
-                    self.assertEqual(header[0][4], app.toggle_edit)
+                header = sorted(app.tips)
+                self.assertEqual([name for *_, name in header],
+                                 ["숨기기", "창 고정 켜짐", "펼치기"] if small else ["편집", "숨기기", "창 고정 켜짐", "작게 보기"])
+                self.assertGreaterEqual(header[0][0], 200 if small else 144)  # Room for the counts or the status.
                 for left, right in zip(header, header[1:]):
                     self.assertLess(left[2], right[0])
-                self.assertLessEqual(header[-1][2], width - 15)
-        self.assertEqual([b[4] for b in sorted(app.buttons) if b[1] == 14 and b[4] != "settings"],
-                         [app.hide_window, app.toggle_pin, app.toggle_size])
+                self.assertLessEqual(header[-1][2], width - 10)
+        app.small = False
+        app.render()
+        actions = {b[:4]: b[4] for b in app.buttons}
+        self.assertEqual([actions[t[:4]] for t in sorted(app.tips)],
+                         [app.toggle_edit, app.hide_window, app.toggle_pin, app.toggle_size])
+
+    def test_icon_buttons_show_their_names(self):
+        app = self.make()
+        for small in (False, True):
+            app.small = small
+            app.render()
+            for left, top, right, bottom, name in list(app.tips):
+                app.button_hover(SimpleNamespace(x=app.px((left+right)/2), y=app.px((top+bottom)/2)))
+                self.assertEqual(app.tip, name)
+                labels = [i for i in app.canvas.find_all() if app.canvas.type(i) == "text"
+                          and app.canvas.itemcget(i, "text") == name]
+                self.assertEqual(len(labels), 1)
+                x1, y1, x2, y2 = app.canvas.bbox(labels[0])
+                self.assertTrue(0 <= x1 and x2 <= app.px(app.width))
+                if not small:
+                    self.assertGreater(y1, app.px(bottom))  # Under the button, inside the window.
+            app.button_hover(SimpleNamespace(x=0, y=app.px(200)))
+            self.assertIsNone(app.tip)
 
     def test_hide_and_bring_back(self):
         app = self.make()
@@ -257,6 +283,7 @@ class TaskListTestCase(unittest.TestCase):
         with patch("threading.Thread.start"), patch.dict(dashboard["Dashboard"].__init__.__globals__, {
                 "HiddenTasks": lambda: HiddenTasks(folder / "hidden.json"),
                 "PinnedTasks": lambda: PinnedTasks(folder / "pinned.json"),
+                "TaskOrder": lambda: TaskOrder(folder / "order.json"),
                 "Settings": lambda: Settings(folder / "settings.json"), "MENU": False,
                 "APP_DATA": folder, "PID_FILE": folder / "pid", "SHOW_REQUEST": folder / "show",
                 "STATE_FILE": folder / "state.json"}):
@@ -289,9 +316,13 @@ class BulkDeleteTest(TaskListTestCase):
 
     def click(self, label):
         app = self.app
-        item = next(i for i in app.canvas.find_all() if app.canvas.type(i) == "text"
-                    and app.canvas.itemcget(i, "text") == label)
-        x, y = app.canvas.coords(item)
+        spot = next((t for t in app.tips if t[4] == label), None)  # Icon buttons go by their names.
+        if spot:
+            x, y = app.px((spot[0] + spot[2]) / 2), app.px((spot[1] + spot[3]) / 2)
+        else:
+            item = next(i for i in app.canvas.find_all() if app.canvas.type(i) == "text"
+                        and app.canvas.itemcget(i, "text") == label)
+            x, y = app.canvas.coords(item)
         app.button_click(SimpleNamespace(x=x, y=y))
 
     def click_card(self, task):
@@ -302,13 +333,13 @@ class BulkDeleteTest(TaskListTestCase):
     def test_yesterday_across_new_year_and_undo(self):
         app = self.app
         labels = [app.listing.itemcget(i, "text") for i in app.listing.find_all() if app.listing.type(i) == "text"]
-        self.assertTrue({"고정  1건", "오늘  1건", "어제  3건"} <= set(labels))
+        self.assertTrue({"고정  1", "오늘  1", "어제  3"} <= set(labels))
         self.assertEqual([key for _, _, key in app.cards], ["pinned", "today", "active", "yesterday", "stopped"])
         self.click("편집")
         self.click("선택 삭제")
         self.assertTrue(app.editing)
         self.assertFalse(app.hidden.entries)
-        self.click("어제 항목 선택 (2)")
+        self.click("어제 항목 2개 선택")
         expected = {self.yesterday.fingerprint, self.stopped.fingerprint}
         self.assertEqual(set(app.selected), expected)
         self.click("선택 삭제")
@@ -329,7 +360,7 @@ class BulkDeleteTest(TaskListTestCase):
             self.assertEqual(set(app.selected), {t.fingerprint for t in (self.today, self.yesterday, self.stopped)})
             self.click("전체 선택")
             self.assertFalse(app.selected)
-            self.click("어제 항목 선택 (2)")
+            self.click("어제 항목 2개 선택")
             self.click_card(self.yesterday)
             self.click_card(self.pinned)
             self.click_card(self.active)
@@ -359,7 +390,7 @@ class BulkDeleteTest(TaskListTestCase):
     def test_refresh_and_new_turn_do_not_expand_selection(self):
         app = self.app
         self.click("편집")
-        self.click("어제 항목 선택 (2)")
+        self.click("어제 항목 2개 선택")
         app.tasks.append(Task("late", state="done", last=self.now-90))
         self.yesterday.turn = "new"
         app.render()
@@ -368,7 +399,7 @@ class BulkDeleteTest(TaskListTestCase):
         app.delete_selected()
         self.assertFalse(app.selected)
         self.assertFalse(app.hidden.entries)
-        self.click("어제 항목 선택 (2)")
+        self.click("어제 항목 2개 선택")
         self.assertEqual(len(app.selected), 2)
         self.clock.return_value = self.now + 86400
         app.render()
@@ -383,7 +414,7 @@ class BulkDeleteTest(TaskListTestCase):
         self.click("전체 선택")
         self.assertFalse(app.selected)
         self.click_card(self.active)
-        self.click("편집 완료")
+        self.click("완료")
         self.assertFalse(app.selected)
         self.assertFalse(app.editing)
         self.assertEqual(app.visible(), app.tasks)
@@ -400,7 +431,7 @@ class BulkDeleteTest(TaskListTestCase):
         app.render()
         self.click("편집")
         self.assertLess(len(app.cards), len(app.tasks))
-        self.click("어제 항목 선택 (2)")
+        self.click("어제 항목 2개 선택")
         app.scroll(1000)
         with patch.object(app.hidden, "save", side_effect=OSError), patch("tkinter.messagebox.showerror") as error:
             self.click("선택 삭제")
@@ -437,42 +468,79 @@ class PinTaskTest(TaskListTestCase):
         app = self.make()
         app.render()
         top, bottom, key = sorted(app.cards)[0]
-        event = SimpleNamespace(x=app.px(200), y=app.px(top + 50), x_root=0, y_root=0)
+        event = SimpleNamespace(x=app.px(200), y=app.px(top + 30), x_root=0, y_root=0)
         with patch.object(app.menu, "tk_popup"):
             app.card_menu(event)
-            self.assertEqual(app.menu.entrycget(0, "label"), "위에 고정")
-            app.menu.invoke(0)
+            self.assertEqual(app.menu.entrycget(1, "label"), "위에 고정")
+            app.menu.invoke(1)
             self.assertIn(key, app.pins)
             app.card_menu(event)
-            self.assertEqual(app.menu.entrycget(0, "label"), "고정 해제")
-            app.menu.invoke(0)
-        self.assertNotIn(key, app.pins)
+            self.assertEqual(app.menu.entrycget(1, "label"), "고정 해제")
+            app.menu.invoke(1)
+            self.assertNotIn(key, app.pins)
+            with patch.object(app, "open_task") as open_task:
+                app.card_menu(event)
+                app.menu.invoke(0)
+                open_task.assert_called_once_with(key)
+
+        def spot(key):
+            return next(s for s in app.pin_spots if s[4] == key)
+
         with patch.object(app, "open_task") as open_task:
             for width in (380, 464):
                 app.width = width
-                for index in range(3):
-                    app.render()
-                    left, ptop, right, pbottom, pkey = app.pin_spots[index]
-                    click = SimpleNamespace(x=app.px((left + right) / 2), y=app.px((ptop + pbottom) / 2))
-                    app.card_click(click)
-                    self.assertIn(pkey, app.pins)
-                    left, ptop, right, pbottom, _ = next(s for s in app.pin_spots if s[4] == pkey)
+                for key in [k for _, _, k in sorted(app.cards)]:
+                    app.set_hover(key)  # The pointer is on the row before it reaches the pin.
+                    left, ptop, right, pbottom, _ = spot(key)
                     app.card_click(SimpleNamespace(x=app.px((left + right) / 2), y=app.px((ptop + pbottom) / 2)))
-                    self.assertNotIn(pkey, app.pins)
+                    self.assertIn(key, app.pins)
+                    app.set_hover(key)
+                    left, ptop, right, pbottom, _ = spot(key)
+                    app.card_click(SimpleNamespace(x=app.px((left + right) / 2), y=app.px((ptop + pbottom) / 2)))
+                    self.assertNotIn(key, app.pins)
                     open_task.assert_not_called()
-                # No text on a card's top row reaches into the pin.
-                app.render()
-                for left, ptop, right, pbottom, _ in app.pin_spots:
-                    for item in app.listing.find_overlapping(*map(app.px, (left, ptop, right, pbottom))):
-                        if app.listing.type(item) == "text":
-                            x1, _, x2, _ = app.listing.bbox(item)
-                            self.assertTrue(x2 <= app.px(left) + 2 or x1 >= app.px(right) - 2,
-                                            (width, app.listing.itemcget(item, "text")))
-            app.card_click(SimpleNamespace(x=app.px(60), y=app.px(ptop + 40)))
+                # No text on a row reaches into the pin, resting or hovered.
+                for hover in [None] + [k for _, _, k in app.cards]:
+                    app.hover = hover
+                    app.render()
+                    for left, ptop, right, pbottom, _ in app.pin_spots:
+                        for item in app.listing.find_overlapping(*map(app.px, (left, ptop, right, pbottom))):
+                            if app.listing.type(item) == "text":
+                                x1, _, x2, _ = app.listing.bbox(item)
+                                self.assertTrue(x2 <= app.px(left) + 2 or x1 >= app.px(right) - 2,
+                                                (width, app.listing.itemcget(item, "text")))
+            app.card_click(SimpleNamespace(x=app.px(60), y=app.px(ptop + 20)))
             open_task.assert_called_once()
         app.small = True
         app.render()
         self.assertFalse(app.listing.place_info())
+
+    def test_hovered_row_offers_open_and_delete(self):
+        app = self.make()
+        app.width = 380
+        app.render()
+        self.assertFalse(app.open_spots or app.delete_spots)
+        top, bottom, key = sorted(app.cards)[0]
+        app.card_hover(SimpleNamespace(x=app.px(100), y=app.px(top + 30)))
+        self.assertEqual(app.hover, key)
+        texts = {app.listing.itemcget(i, "text") for i in app.listing.find_all() if app.listing.type(i) == "text"}
+        self.assertTrue({"열기", "삭제"} <= texts)
+        (open_spot,), (delete_spot,) = app.open_spots, app.delete_spots
+        for left, ptop, right, pbottom in (open_spot, delete_spot):
+            self.assertTrue(top <= ptop and pbottom <= bottom and right <= app.width - 16)
+        self.assertLess(open_spot[2], delete_spot[0])
+        pin = next(s for s in app.pin_spots if s[4] == key)
+        self.assertLessEqual(pin[2], open_spot[0] + 2)  # The pin stays beside the buttons.
+        middle = lambda s: SimpleNamespace(x=app.px((s[0]+s[2])/2), y=app.px((s[1]+s[3])/2))
+        with patch.object(app, "open_task") as open_task:
+            app.card_click(middle(open_spot))
+            open_task.assert_called_once_with(key)
+            app.card_click(middle(delete_spot))
+            open_task.assert_called_once()
+        self.assertNotIn(key, [t.key for t in app.visible()])
+        app.card_hover(SimpleNamespace(x=app.px(100), y=app.px(2000)))
+        self.assertIsNone(app.hover)
+        self.assertFalse(app.delete_spots)
 
     def test_menu_bar_lists_pinned_first(self):
         app = self.make()
@@ -489,3 +557,73 @@ class PinTaskTest(TaskListTestCase):
             app.export()
         rows = json.loads((self.folder / "state.json").read_text())["tasks"]
         self.assertEqual({r["id"]: r["pinned"] for r in rows}, {"b": True, "c": False, "claude:a": False})
+
+
+class ReorderTest(TaskListTestCase):
+    def setUp(self):
+        self.app = app = self.make()
+        now = time.time()
+        app.tasks = [Task(key, title=key, state="done", last=now - i) for i, key in enumerate("abcd")]
+        app.root.attributes("-alpha", 0)
+        app.root.deiconify()
+        app.root.update()
+
+    def keys(self):
+        self.app.render()
+        return [key for _, _, key in sorted(self.app.cards)]
+
+    def drag(self, key, target):
+        """Press a card's handle, move it onto another card's middle and let go."""
+        app = self.app
+        app.render()
+        left, top, right, bottom, _, _ = next(s for s in app.handle_spots if s[4] == key)
+        x, y = app.px((left + right) / 2), app.px((top + bottom) / 2)
+        goal = next((t + b) / 2 for t, b, k in app.cards if k == target) - 10
+        end = y + app.px(goal - (top + bottom) / 2)
+        app.listing.event_generate("<Button-1>", x=x, y=y)
+        for step in (1, 2, 3):
+            app.listing.event_generate("<B1-Motion>", x=x, y=y + (end - y) * step // 3)
+        app.listing.event_generate("<ButtonRelease-1>", x=x, y=end)
+
+    def test_drag_reorders_within_section_and_keeps_it(self):
+        app = self.app
+        self.assertEqual(self.keys(), list("abcd"))
+        app.toggle_edit()
+        self.drag("a", "c")
+        self.assertIsNone(app.drag)
+        self.assertEqual(self.keys(), list("bcad"))
+        self.assertFalse(app.selected)  # Dragging by the handle does not select the card.
+        self.assertEqual(TaskOrder(self.folder / "order.json").ranks, {"b": 0, "c": 1, "a": 2, "d": 3})
+        app.toggle_edit()
+        self.assertEqual(self.keys(), list("bcad"))  # The order holds outside edit mode too.
+        # A task without a rank comes first in the usual order, ahead of ranked ones.
+        app.tasks.append(Task("e", title="e", state="done", last=time.time() - 10))
+        self.assertEqual(self.keys(), list("ebcad"))
+        # The card body still selects in edit mode, and a drop in place saves nothing.
+        app.toggle_edit()
+        top, bottom, _ = sorted(app.cards)[1]
+        app.card_click(SimpleNamespace(x=app.px(100), y=app.px(top + 20)))
+        self.assertEqual(len(app.selected), 1)
+        with patch.object(app.order, "arrange") as arrange:
+            self.drag("b", "b")
+            arrange.assert_not_called()
+
+    def test_drag_stays_in_section_and_reorders_pins(self):
+        app = self.app
+        for key in "cd":
+            app.toggle_task_pin(key)
+        self.assertEqual(self.keys(), list("cdab"))
+        app.toggle_edit()
+        self.drag("c", "b")  # Past the end of the pinned section: it stops at the last pin.
+        self.assertEqual(self.keys(), list("dcab"))
+        pins = PinnedTasks(self.folder / "pinned.json")
+        self.assertLess(pins.order("d"), pins.order("c"))
+        self.assertFalse((self.folder / "order.json").exists())
+        self.drag("b", "c")
+        self.assertEqual(self.keys(), list("dcba"))
+        app.toggle_edit()
+        app.pet = MagicMock()
+        app.tasks = [Task(k, title=k, state="active", last=time.time()) for k in "abcd"]
+        with patch.dict(self.globals, {"MENU": True}):
+            app.announce(app.tasks)
+        self.assertEqual([row["key"] for row in app.pet.tasks.call_args[0][1]], list("dcba"))

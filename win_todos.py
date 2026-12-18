@@ -7,8 +7,8 @@ from tkinter import messagebox, simpledialog
 from monitor import PREFERENCES
 from win_entry import WindowsEntry
 
-BG, PAPER, INK, MUTED = "#F1F4F8", "#FFFFFF", "#172439", "#5C6C80"
-LINE, TEAL = "#DDE5ED", "#007968"
+BG, PAPER, INK, MUTED = "#FFFFFF", "#FFFFFF", "#1C1C1E", "#6B6B70"
+LINE, TEAL = "#ECEBE7", "#1F7A5C"
 
 
 class TodoEditDialog(simpledialog.Dialog):
@@ -85,7 +85,7 @@ class TodoPanel:
         self.today = now
         if self.size != (width, height):
             self.size = width, height
-            self.panel.place(x=0, y=self.app.px(105), relwidth=1, height=self.app.px(height-105))
+            self.panel.place(x=0, y=self.app.px(97), relwidth=1, height=self.app.px(height-97))
             self.draw()
 
     def hide(self):
@@ -209,7 +209,7 @@ class TodoPanel:
     def draw(self):
         app, c = self.app, self.panel
         w,h = self.size
-        h -= 105
+        h -= 97
         px = app.px
         c.delete("all")
         self.actions = []

@@ -18,6 +18,7 @@ DATA_ROOT = (Path.home() / "Library" / "Application Support" if sys.platform == 
 APP_DATA = DATA_ROOT / "AIWorkMonitor"
 PREFERENCES = APP_DATA / "hidden.json"
 PINS = APP_DATA / "pinned.json"
+ORDER = APP_DATA / "order.json"
 SETTINGS = APP_DATA / "settings.json"
 HOOK_STATES = APP_DATA / "hooks"
 STALE = 300
@@ -315,6 +316,13 @@ class HiddenTasks:
         self.save([batch for batch in self.history if key not in batch])
 
 
+def save_json(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_suffix(".tmp")
+    temp.write_text(json.dumps(value), encoding="utf-8")
+    temp.replace(path)
+
+
 class PinnedTasks:
     """Tasks the user keeps at the top of the list: task key -> time it was pinned."""
     def __init__(self, path=PINS):
@@ -340,12 +348,45 @@ class PinnedTasks:
         times = dict(self.times)
         if times.pop(key, None) is None:
             times[key] = time.time()
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        temp = self.path.with_suffix(".tmp")
-        temp.write_text(json.dumps(times), encoding="utf-8")
-        temp.replace(self.path)
+        save_json(self.path, times)
         self.times = times
         self.keys = frozenset(times)  # Replaced whole, so the reading thread never sees a half change.
+
+    def reorder(self, keys):
+        """Give the pinned keys, in their new order, the same pin times sorted."""
+        keys = [k for k in keys if k in self.keys]
+        times = dict(self.times)
+        times.update(zip(keys, sorted(times[k] for k in keys)))
+        save_json(self.path, times)
+        self.times = times
+
+
+class TaskOrder:
+    """Order the user set by dragging cards: task key -> rank within its date section.
+
+    Tasks without a rank come first in the usual order, so new work shows on top;
+    ranked tasks follow in the order they were dragged into.
+    """
+    def __init__(self, path=ORDER):
+        self.path = path
+        try:
+            saved = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            saved = {}
+        self.ranks = {k: float(v) for k, v in saved.items()
+                      if isinstance(k, str) and k and isinstance(v, (int, float)) and not isinstance(v, bool)
+                      } if isinstance(saved, dict) else {}
+
+    def order(self, key):
+        rank = self.ranks.get(key)
+        return (0, 0.0) if rank is None else (1, rank)
+
+    def arrange(self, keys, known=None):
+        """Rank keys in the given order; ranks of tasks no longer in known are dropped."""
+        ranks = {k: v for k, v in self.ranks.items() if known is None or k in known}
+        ranks.update((key, float(index)) for index, key in enumerate(keys))
+        save_json(self.path, ranks)
+        self.ranks = ranks
 
 
 class Settings:

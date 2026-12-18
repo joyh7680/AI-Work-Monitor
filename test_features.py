@@ -170,6 +170,7 @@ class HookScriptTest(Base):
     def run_hook(self, event, env=None):
         with patch.object(monitor_hook, "folder", return_value=self.dir), \
                 patch.dict(os.environ, env or {}, clear=True), patch.object(monitor_hook, "tty", return_value=""), \
+                patch.object(monitor_hook, "window_owner", return_value=(0, "")), \
                 patch("sys.stdin", io.StringIO(json.dumps(event))):
             monitor_hook.main()
         path = self.dir / f"{KEY}.json"
