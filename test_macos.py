@@ -8,7 +8,7 @@ from unittest.mock import ANY, Mock, patch
 import zipfile
 
 import build_macos
-from monitor import project_name
+from monitor import Task, project_name
 
 
 ROOT = Path(__file__).resolve().parent
@@ -31,13 +31,50 @@ class MacTest(unittest.TestCase):
             self.assertEqual(icon[:4], b"icns")
             self.assertEqual(int.from_bytes(icon[4:8], "big"), len(icon))
             self.assertIn("⌘Z", archive.read("사용 안내.txt").decode())
-            self.assertEqual(len(archive.namelist()), 7)
+            pets = [n for n in archive.namelist() if n.startswith(f"{base}/Resources/pets/")]
+            self.assertEqual(len(archive.namelist()), 5 + len(build_macos.SOURCES) + len(pets))
             self.assertEqual(archive.read(f"{base}/Resources/LICENSE").decode(),
                              (ROOT / "LICENSE").read_text(encoding="utf8"))
-            for name in ("dashboard.pyw", "monitor.py"):
+            self.assertEqual(info["CFBundleURLTypes"][0]["CFBundleURLSchemes"], ["aiworkmonitor"])
+            for name in build_macos.SOURCES:
                 source = archive.read(f"{base}/Resources/{name}")
                 self.assertEqual(source.decode(), (ROOT / name).read_text(encoding="utf8"))
-                compile(source, name, "exec")
+                if name.endswith((".py", ".pyw")):
+                    compile(source, name, "exec")
+
+    def test_bundle_has_every_local_module(self):
+        """Every repo module the Mac app imports must be copied into the bundle."""
+        import ast
+        pending, seen = ["dashboard.pyw"], set()
+        while pending:
+            name = pending.pop()
+            if name in seen:
+                continue
+            seen.add(name)
+            for node in ast.walk(ast.parse((ROOT / name).read_text(encoding="utf8"))):
+                modules = [a.name for a in node.names] if isinstance(node, ast.Import) else \
+                    [node.module] if isinstance(node, ast.ImportFrom) and node.module else []
+                for module in modules:
+                    if (ROOT / f"{module}.py").exists() and not module.startswith("win_"):
+                        pending.append(f"{module}.py")
+        self.assertLessEqual(seen, set(build_macos.SOURCES))
+
+    def test_float_over_full_screen_order(self):
+        import macwindow
+        calls = []
+        root = Mock()
+        root.withdraw.side_effect = lambda: calls.append("withdraw")
+        root.deiconify.side_effect = lambda: calls.append("deiconify")
+        root.after.side_effect = lambda ms, fn: fn()
+        root.title.return_value = "AI 작업 현황"
+        with patch.object(sys, "platform", "darwin"), \
+                patch.object(macwindow, "set_accessory", side_effect=lambda on: calls.append(("policy", on))), \
+                patch.object(macwindow, "float_window", side_effect=lambda t, on: calls.append(("float", t, on))):
+            macwindow.float_over_full_screen(root, True)
+        # The Dock policy changes while the window is hidden, the Space behaviour after it shows.
+        self.assertEqual(calls, ["withdraw", ("policy", True), "deiconify", ("float", "AI 작업 현황", True)])
+        with patch.object(sys, "platform", "win32"):
+            self.assertIsNone(macwindow.float_over_full_screen(Mock(), True))
 
     def test_mac_paths_and_open(self):
         with patch.object(sys, "platform", "darwin"):
@@ -45,14 +82,17 @@ class MacTest(unittest.TestCase):
             dashboard = runpy.run_path(str(ROOT / "dashboard.pyw"))
         self.assertEqual(monitor["PREFERENCES"], Path.home() / "Library/Application Support/AIWorkMonitor/hidden.json")
         self.assertEqual(project_name("/Users/me/work/영업 자료/"), "영업 자료")
-        self.assertEqual(dashboard["UNDO_KEY"], "⌘Z")
-        view = Mock()
+        view = Mock(editing=False)
         key = "00000000-0000-0000-0000-000000000001"
-        view.card_at.return_value = key
+        view.pin_at.return_value = None
+        view.task_at.return_value = Task(key)
+        view.delete_at.return_value = False
+        view.open_task.side_effect = lambda k: dashboard["Dashboard"].open_task(view, k)
         with patch("subprocess.run") as launch:
             dashboard["Dashboard"].card_click(view, None)
             launch.assert_called_once_with(["/usr/bin/open", "codex://threads/" + key], check=True, timeout=5)
-            view.card_at.return_value = "wrong-id"
+            view.change_hidden.assert_not_called()
+            view.task_at.return_value = Task("wrong-id")
             dashboard["Dashboard"].card_click(view, None)
             self.assertEqual(launch.call_count, 1)
 
@@ -63,7 +103,11 @@ class MacTest(unittest.TestCase):
         root.winfo_screenheight.return_value = 900
         root.winfo_screenwidth.return_value = 1440
         cls = dashboard["Dashboard"]
-        with patch.dict(cls.__init__.__globals__, {"tk": Mock(), "HiddenTasks": Mock()}), \
+        settings = Mock()
+        settings.__getitem__ = Mock(return_value=False)
+        with patch.dict(cls.__init__.__globals__, {"tk": Mock(), "HiddenTasks": Mock(),
+                                                   "Settings": Mock(return_value=settings),
+                                                   "PID_FILE": Mock(), "SHOW_REQUEST": Mock()}), \
                 patch("threading.Thread.start"), patch.object(cls, "tick"):
             app = cls(root)
             root.bind.assert_any_call("<Command-z>", ANY)

@@ -7,3 +7,4 @@ todos/
 .env
 .env.*
 .DS_Store
+/dist/AI-Work-Monitor-Setup.exe

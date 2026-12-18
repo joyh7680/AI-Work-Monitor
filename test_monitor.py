@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
-from monitor import DAY, STALE, HiddenTasks, Monitor
+from monitor import DAY, STALE, HiddenTasks, Monitor, PinnedTasks, TaskOrder
 
 
 class MonitorTest(unittest.TestCase):
@@ -139,6 +139,46 @@ class MonitorTest(unittest.TestCase):
         self.write("task_started",turn_id="next")
         self.assertIsNone(hidden.last_hidden(self.read()))
         self.assertIn("private",self.clog.read_text(encoding="utf8"))
+
+    def test_task_order_store(self):
+        path = self.home / "preferences" / "order.json"
+        path.parent.mkdir(exist_ok=True)
+        for broken in ("{", "[1]", '{"a": "x", "": 1, "b": true, "c": 2}'):
+            path.write_text(broken)
+            self.assertEqual(TaskOrder(path).ranks, {"c": 2.0} if "c" in broken else {})
+        order = TaskOrder(path)
+        self.assertLess(order.order("new"), order.order("c"))  # Unranked tasks come first.
+        order.arrange(["b", "a"], known={"a", "b"})
+        self.assertEqual(TaskOrder(path).ranks, {"b": 0.0, "a": 1.0})  # "c" is gone, so its rank goes.
+        self.assertLess(order.order("b"), order.order("a"))
+
+    def test_pinned_store_and_age(self):
+        path = self.home / "preferences" / "pinned.json"
+        for broken in ("{", "[1, 2]", '{"a": "x", "": 1, "b": true, "c": 2}'):
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(broken)
+            self.assertEqual(PinnedTasks(path).times, {"c": 2.0} if "c" in broken else {})
+        path.unlink()
+        pins = PinnedTasks(path)
+        self.assertFalse(pins.keys)
+        pins.toggle("b")
+        pins.toggle(self.key)
+        self.assertEqual(sorted(PinnedTasks(path).keys), sorted(["b", self.key]))
+        self.assertLess(pins.order("b"), pins.order(self.key))
+        self.assertLess(pins.order(self.key), pins.order("other"))
+        pins.reorder([self.key, "b", "gone"])
+        self.assertLess(PinnedTasks(path).order(self.key), PinnedTasks(path).order("b"))
+        self.assertEqual(sorted(PinnedTasks(path).keys), sorted(["b", self.key]))
+        PinnedTasks(path).toggle("b")
+        self.assertEqual(PinnedTasks(path).keys, {self.key})
+        # A pinned conversation stays listed after a day without new records.
+        self.write("task_complete", age=DAY*3)
+        self.assertFalse(self.read())
+        self.monitor = Monitor(self.home, self.claude, pins=PinnedTasks(path))
+        self.assertEqual([t.key for t in self.read()], [self.key])
+        self.log.unlink()
+        self.assertFalse(self.read())
+        self.assertIn(self.key, PinnedTasks(path))
 
 
 if __name__ == "__main__":
