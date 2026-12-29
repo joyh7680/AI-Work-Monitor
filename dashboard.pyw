@@ -205,6 +205,7 @@ class Dashboard:
         self.stop = threading.Event()
         self.width, self.height = 484 if WINDOWS else 464, 630  # Malgun Gothic runs wider.
         self.fonts = {}
+        self.icon_images = {}
         self.buttons = []
         self.tips = []  # Names shown under the icon buttons on hover.
         self.tip = None
@@ -966,38 +967,52 @@ class Dashboard:
         icons += [("숨기기", self.hide_window, "hide", False),
                   ("창 고정 켜짐" if self.pinned else "창 고정", self.toggle_pin, "window", self.pinned),
                   ("작게 보기", self.toggle_size, "shrink", False)]
-        x = first = w - 14 - 36*len(icons) + 4
+        x = first = w - 14 - 32*len(icons) + 4
         for name, action, kind, on in icons:
-            self.icon_button(c, x, 16, name, action, kind, on)
-            x += 36
+            self.icon_button(c, x, 18, name, action, kind, on)
+            x += 32
         color = AMBER if self.warning else (FAINT if self.loading else TEAL)
         self.dot(c, title+14, 33, 3, color)
         if first - title > 40:
             self.text(c, title+21, 32, "확인 필요" if self.warning else ("연결 중" if self.loading else "실시간"),
                       12, color, True, width=first-title-29)
 
-    # Icons on a 24-point grid, drawn at 18 points: edit, hide, window pin, shrink and expand.
+    # 16px line icons centered in 28px targets, with 4px between targets.
     ICONS = {
-        "edit": (((12,20),(21,20)), ((16.5,3.5),(19.5,6.5),(7,19),(3,20),(4,16),(16.5,3.5))),
-        "hide": (((2.5,2.5),(21.5,21.5)), ((6.7,6.7),(3.6,9.4),(2,12),(5,16.2),(12,19),(16.8,17.7)),
-                 ((10.6,5.1),(12,5),(18.5,7.6),(22,12),(20,14.8))),
-        "window": (((9,18),(5,18),(3,16),(3,6),(5,4),(19,4),(21,6),(21,10)),
-                   ((13.5,13),(20.5,13),(22,14.5),(22,18.5),(20.5,20),(13.5,20),(12,18.5),(12,14.5),(13.5,13))),
-        "shrink": (((4,14),(10,14),(10,20)), ((20,10),(14,10),(14,4)), ((14,10),(21,3)), ((3,21),(10,14))),
-        "expand": (((15,3),(21,3),(21,9)), ((9,21),(3,21),(3,15)), ((21,3),(14,10)), ((3,21),(10,14))),
+        "edit": (((2,14),(3,10),(10.8,2.2),(12,1.8),(13,2.3),(13.7,3),(14.2,4),(13.8,5.2),(6,13),(2,14)),
+                 ((9,4),(12,7))),
+        "hide": (((2,2),(14,14)), ((4.5,4.5),(2.5,6),(1,8),(2.5,10),(4.5,11.5),(6.2,12.3),
+                   (8,12.5),(9.8,12.3),(11.5,11.5)), ((7,3.6),(8,3.5),(9.8,3.7),(11.5,4.5),(13.5,6),(15,8),(13.5,10)),
+                 ((6,6.5),(5.6,8),(6.3,9.7),(8,10.4),(9.5,10))),
+        "window": (((6,12),(3.5,12),(2.2,11.7),(1.3,10.8),(1,9.5),(1,4.5),(1.3,3.2),(2.2,2.3),
+                    (3.5,2),(10.5,2),(11.8,2.3),(12.7,3.2),(13,4.5),(13,6)),
+                   ((10.5,9),(13.5,9),(14.6,9.4),(15,10.5),(15,12.5),(14.6,13.6),(13.5,14),
+                    (10.5,14),(9.4,13.6),(9,12.5),(9,10.5),(9.4,9.4),(10.5,9))),
+        "shrink": (((2,10),(6,10),(6,14)), ((14,6),(10,6),(10,2)), ((10,6),(14,2)), ((2,14),(6,10))),
+        "expand": (((10,2),(14,2),(14,6)), ((6,14),(2,14),(2,10)), ((14,2),(9,7)), ((2,14),(7,9))),
     }
 
     def icon_button(self, c, x, y, name, action, kind, on):
-        hovered = self.tip == name
-        if on or hovered:
-            self.box(c, x, y, x+32, y+32, MINT if on else "#F2F1ED", 8)
-        color = TEAL if on else (INK if hovered else ICON)
-        for path in self.ICONS[kind]:
-            points = [self.px(n + (a - 12) * 0.75) for u, v in path for a, n in ((u, x+16), (v, y+16))]
-            c.create_line(*points, fill=color, width=max(1, self.px(1.6)), capstyle="round",
-                          joinstyle="round", smooth=kind == "hide")
-        self.buttons.append((x, y, x+32, y+32, action))
-        self.tips.append((x, y, x+32, y+32, name))
+        color = TEAL if on else ICON
+        if self.tip == name:
+            color = "#103E43" if on else INK
+        if tk.TkVersion >= 9:  # SVG keeps fractional strokes smooth on Windows.
+            size = self.px(16)
+            key = kind, color, size
+            if key not in self.icon_images:
+                paths = "".join("M" + " ".join(f"{u},{v}" for u, v in path) for path in self.ICONS[kind])
+                svg = (f'<svg width="{size}" height="{size}" viewBox="0 0 16 16">'
+                       f'<path d="{paths}" fill="none" stroke="{color}" stroke-width="1.5" '
+                       'stroke-linecap="round" stroke-linejoin="round"/></svg>')
+                self.icon_images[key] = tk.PhotoImage(master=c, data=svg, format="svg")
+            c.create_image(self.px(x+14), self.px(y+14), image=self.icon_images[key])
+        else:
+            for path in self.ICONS[kind]:
+                points = [n * self.scale for u, v in path for n in (x+6+u, y+6+v)]
+                c.create_line(*points, fill=color, width=1.5*self.scale, capstyle="round", joinstyle="round")
+        bounds = (x, y, x+28, y+28)
+        self.buttons.append(bounds + (action,))
+        self.tips.append(bounds + (name,))
 
     def draw_tip(self):
         """The hovered icon button's name in a small dark label, since an icon alone can be unclear."""
@@ -1069,7 +1084,7 @@ class Dashboard:
                  ("창 고정 켜짐" if self.pinned else "창 고정", self.toggle_pin, "window", self.pinned),
                  ("펼치기", self.toggle_size, "expand", False))
         for i, (name, action, kind, on) in enumerate(icons):
-            self.icon_button(c, w - 10 - 36*(3-i) + 4, mid-16, name, action, kind, on)
+            self.icon_button(c, w - 10 - 32*(3-i) + 4, mid-14, name, action, kind, on)
 
     def checkbox(self, c, x, y, checked, partial=False, enabled=True):
         fill = TEAL if checked or partial else PAPER

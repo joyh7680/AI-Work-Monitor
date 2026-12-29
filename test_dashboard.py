@@ -173,14 +173,38 @@ class HideWindowTest(unittest.TestCase):
                 self.assertEqual([name for *_, name in header],
                                  ["숨기기", "창 고정 켜짐", "펼치기"] if small else ["편집", "숨기기", "창 고정 켜짐", "작게 보기"])
                 self.assertGreaterEqual(header[0][0], 200 if small else 144)  # Room for the counts or the status.
+                for left, top, right, bottom, _ in header:
+                    self.assertEqual((right-left, bottom-top), (28, 28))
+                    self.assertEqual((top+bottom)/2, 26 if small else 32)
                 for left, right in zip(header, header[1:]):
-                    self.assertLess(left[2], right[0])
+                    self.assertEqual(right[0] - left[2], 4)
                 self.assertLessEqual(header[-1][2], width - 10)
         app.small = False
         app.render()
         actions = {b[:4]: b[4] for b in app.buttons}
         self.assertEqual([actions[t[:4]] for t in sorted(app.tips)],
                          [app.toggle_edit, app.hide_window, app.toggle_pin, app.toggle_size])
+
+    def test_window_icon_state_and_click(self):
+        app = self.make()
+        app.render()
+        left, top, right, bottom, _ = app.tips[2]
+        event = SimpleNamespace(x=app.px(left+14), y=app.px(top+14))
+        for pinned, name, color in ((True, "창 고정 켜짐", "TEAL"), (False, "창 고정", "ICON")):
+            self.assertEqual(app.tips[2][-1], name)
+            items = app.canvas.find_overlapping(*map(app.px, (left, top, right, bottom)))
+            if tk.TkVersion >= 9:
+                icon = app.icon_images["window", self.globals[color], app.px(16)]
+                self.assertEqual((icon.width(), icon.height()), (app.px(16), app.px(16)))
+                self.assertEqual([app.canvas.itemcget(i, "image") for i in items], [str(icon)])
+            else:
+                self.assertEqual([app.canvas.type(i) for i in items], ["line", "line"])
+                for item in items:
+                    self.assertEqual(app.canvas.itemcget(item, "fill"), self.globals[color])
+                    self.assertAlmostEqual(float(app.canvas.itemcget(item, "width")), 1.5 * app.scale)
+            with patch.object(self.globals["macwindow"], "float_over_full_screen"):
+                app.button_click(event)
+            app.root.attributes.assert_called_with("-topmost", not pinned)
 
     def test_icon_buttons_show_their_names(self):
         app = self.make()
