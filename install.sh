@@ -86,7 +86,7 @@ say "설치 완료: $app"
 
 # 6. 안내와 실행
 say ""
-say "Claude Code 상태를 정확하게 보려면 앱 왼쪽 위의 'AI 작업' 제목을 누르고 'Claude Code 훅 연결하기'를 선택하세요."
+say "Claude Code 상태를 정확하게 보려면 앱의 설정(톱니바퀴) 버튼을 누르고 'Claude Code 훅 연결하기'를 선택하세요."
 say "업데이트할 때는 같은 명령을 다시 실행하세요."
 if [ -z "${AIWM_NO_LAUNCH:-}" ]; then
     open "$app"

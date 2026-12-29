@@ -82,11 +82,12 @@ foreach ($Path in $Links) {
     $Link.TargetPath = $Pythonw
     $Link.Arguments = "`"$Dest\dashboard.pyw`""
     $Link.WorkingDirectory = $Dest
+    if (Test-Path "$Dest\app.ico") { $Link.IconLocation = "$Dest\app.ico" }
     $Link.Save()
 }
 Write-Host "설치 완료: $Dest"
 Write-Host ''
 Write-Host "시작 메뉴에서 '$AppName'을 검색해 실행할 수 있습니다."
-Write-Host "Claude Code 상태를 정확하게 보려면 앱 왼쪽 위의 'AI 작업' 제목을 누르고 'Claude Code 훅 연결하기'를 선택하세요."
+Write-Host "Claude Code 상태를 정확하게 보려면 앱의 설정(톱니바퀴) 버튼을 누르고 'Claude Code 훅 연결하기'를 선택하세요."
 Write-Host '업데이트할 때는 같은 명령을 다시 실행하세요.'
 if (-not $env:AIWM_NO_LAUNCH) { Start-Process -FilePath $Pythonw -ArgumentList "`"$Dest\dashboard.pyw`"" -WorkingDirectory $Dest }

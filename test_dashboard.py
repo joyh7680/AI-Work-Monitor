@@ -141,7 +141,7 @@ class DashboardTest(unittest.TestCase):
                 self.assertFalse(app.hidden.entries)
 
 
-class HideWindowTest(unittest.TestCase):
+class HeaderTestCase(unittest.TestCase):
     def make(self, settings=None):
         self.dashboard = dashboard = runpy.run_path(str(Path(__file__).with_name("dashboard.pyw")))
         root = tk.Tk()
@@ -163,6 +163,8 @@ class HideWindowTest(unittest.TestCase):
         app.root.state.return_value = "normal"
         return app
 
+
+class HideWindowTest(HeaderTestCase):
     def test_header_buttons_do_not_overlap(self):
         app = self.make()
         for width in (380, 464, 900):
@@ -171,7 +173,7 @@ class HideWindowTest(unittest.TestCase):
                 app.render()
                 header = sorted(app.tips)
                 self.assertEqual([name for *_, name in header],
-                                 ["숨기기", "창 고정 켜짐", "펼치기"] if small else ["편집", "숨기기", "창 고정 켜짐", "작게 보기"])
+                                 ["숨기기", "창 고정 켜짐", "펼치기"] if small else ["설정", "편집", "숨기기", "창 고정 켜짐", "작게 보기"])
                 self.assertGreaterEqual(header[0][0], 200 if small else 144)  # Room for the counts or the status.
                 for left, top, right, bottom, _ in header:
                     self.assertEqual((right-left, bottom-top), (28, 28))
@@ -183,17 +185,17 @@ class HideWindowTest(unittest.TestCase):
         app.render()
         actions = {b[:4]: b[4] for b in app.buttons}
         self.assertEqual([actions[t[:4]] for t in sorted(app.tips)],
-                         [app.toggle_edit, app.hide_window, app.toggle_pin, app.toggle_size])
+                         ["settings", app.toggle_edit, app.hide_window, app.toggle_pin, app.toggle_size])
 
     def test_window_icon_state_and_click(self):
         app = self.make()
         app.render()
-        left, top, right, bottom, _ = app.tips[2]
+        left, top, right, bottom, _ = app.tips[3]
         event = SimpleNamespace(x=app.px(left+14), y=app.px(top+14))
         for pinned, name, color in ((True, "창 고정 켜짐", "TEAL"), (False, "창 고정", "ICON")):
-            self.assertEqual(app.tips[2][-1], name)
+            self.assertEqual(app.tips[3][-1], name)
             items = app.canvas.find_overlapping(*map(app.px, (left, top, right, bottom)))
-            if tk.TkVersion >= 9:
+            if tk.TkVersion >= 9 and not self.globals["MAC"]:
                 icon = app.icon_images["window", self.globals[color], app.px(16)]
                 self.assertEqual((icon.width(), icon.height()), (app.px(16), app.px(16)))
                 self.assertEqual([app.canvas.itemcget(i, "image") for i in items], [str(icon)])
@@ -292,6 +294,77 @@ class HideWindowTest(unittest.TestCase):
             app.tick()
         app.root.deiconify.assert_called_once()
         self.assertFalse(app.window_hidden)
+
+
+class BannerAndPlaceTest(HeaderTestCase):
+    def banner_buttons(self, app):
+        return [b for b in app.buttons if 97 <= b[1] < 97 + self.globals["BANNER"]]
+
+    def test_banner_suggests_the_hook_then_a_new_version(self):
+        app = self.make()
+        app.root.geometry.return_value = "464x630+10+20"
+        app.render()
+        self.assertFalse(self.banner_buttons(app))
+        app.hook_tip = True
+        app.updates.put("v9.0.0")
+        app.tick()
+        self.assertEqual(app.banner()[1], "연결")
+        self.banner_buttons(app)[1][4]()  # The x keeps it away for good.
+        self.assertFalse(app.settings["hook_tip"])
+        self.assertEqual(app.banner()[1], "업데이트")
+        with patch.object(self.globals["messagebox"], "askokcancel", return_value=True), \
+                patch.object(self.globals["updates"], "install_command", return_value="명령"):
+            self.banner_buttons(app)[0][4]()
+        app.root.clipboard_append.assert_called_with("명령")
+        with patch.object(self.globals["webbrowser"], "open") as browser:  # Run from a source folder.
+            self.banner_buttons(app)[0][4]()
+            browser.assert_called_once()
+        app.editing = True
+        self.assertIsNone(app.banner())
+        app.editing = False
+        self.banner_buttons(app)[1][4]()
+        app.updates.put("v9.0.0")  # Found again the next day.
+        app.tick()
+        self.assertFalse(self.banner_buttons(app))
+
+    def test_short_turns_claude_starts_itself_do_not_notify(self):
+        app = self.make({"pet": False, "notify": True})
+        app.seen = {}
+        now = time.time()
+        for resumed, seconds, ago, expected in ((False, 5, 0, 1), (True, 5, 60, 0), (True, 90, 60, 1), (True, 5, 1800, 1)):
+            app.finished_at = {"claude:a": now - ago}
+            app.seen = {"claude:a": "active"}
+            with patch.dict(self.globals, notify=MagicMock()):
+                app.announce([Task("claude:a", state="done", start=now-seconds, last=now, resumed=resumed)])
+                self.assertEqual(self.globals["notify"].call_count, expected)
+
+    def test_update_check_retries_without_a_connection(self):
+        self.make()
+        found, stop, clock = MagicMock(), MagicMock(), [1000.0]
+        stop.is_set.side_effect = lambda: clock[0] > 1000 + 700
+        stop.wait.side_effect = lambda s: clock.__setitem__(0, clock[0] + s)
+        with patch.object(self.globals["updates"], "check", side_effect=[None, "v9", AssertionError]) as check, \
+                patch.object(self.globals["time"], "time", side_effect=lambda: clock[0]):
+            self.dashboard["watch_updates"](found, stop, lambda: True)
+        self.assertEqual(check.call_count, 2)
+        found.put.assert_called_once_with("v9")
+
+    def test_place_is_kept_and_checked(self):
+        app = self.make()
+        app.root.geometry.return_value = "500x640+-900+80"
+        app.remember_place()
+        self.assertEqual(app.settings["window"], "")  # Still moving, perhaps.
+        app.remember_place()
+        self.assertEqual(app.settings["window"], "500x640+-900+80")
+        app.small, app.normal_size = True, "500x640"
+        app.root.geometry.return_value = "500x52+10+20"
+        app.remember_place()
+        app.remember_place()
+        self.assertEqual(app.settings["window"], "500x640+10+20")
+        with patch.object(self.globals["desktop"], "on_screen", return_value=True):
+            self.assertEqual(app.saved_place(), "500x640+10+20")
+        with patch.object(self.globals["desktop"], "on_screen", return_value=False):
+            self.assertIsNone(app.saved_place())
 
 
 class TaskListTestCase(unittest.TestCase):

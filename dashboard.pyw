@@ -1,13 +1,16 @@
 """Codex and Claude Code task monitor for Windows and macOS."""
 import base64
 import json
+import math
 import os
 import queue
+import re
 import subprocess
 import sys
 import threading
 import time
 import tkinter as tk
+import webbrowser
 from tkinter import font, messagebox
 from datetime import date, timedelta
 from functools import lru_cache
@@ -16,8 +19,10 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import claude_hooks
+import desktop
 import macwindow
 import opener
+import updates
 from monitor import APP_DATA, STALE_CHOICES, HiddenTasks, Monitor, PinnedTasks, Settings, TaskOrder, THREAD
 from sources import LABELS as SOURCES, Sources
 
@@ -48,6 +53,7 @@ LABELS = {
 }
 GROUP = {"active": 1, "running": 1, "waiting": 2, "stale": 2, "done": 3, "stopped": 3}
 SMALL, TABS_TOP, TABS_BOTTOM = 52, 56, 96  # Small bar height; the tab row under the header.
+BANNER = 44  # A suggestion above the list: connect the hook, or a new version.
 TABS = {"all": 0, "active": 1, "attention": 2, "done": 3}
 PID_FILE = APP_DATA / "dashboard.pid"
 SHOW_REQUEST = APP_DATA / "show-request"
@@ -160,6 +166,32 @@ def elapsed(seconds):
     return f"{minutes}분 {seconds:02}초" if minutes else f"{seconds}초"
 
 
+def watch_updates(found, stop, wanted):
+    """Look for a new version now and once a day, while the setting is on."""
+    due = 0
+    while not stop.is_set():
+        if not wanted():
+            due = 0  # Look right away once it is turned on.
+        elif time.time() >= due:
+            tag = updates.check()
+            if tag:
+                found.put(tag)
+            due = time.time() + (300 if tag is None else 24 * 3600)  # Soon again without a connection.
+        stop.wait(20)
+
+
+def gear():
+    """Outline of a six-toothed wheel on the 16px icon grid."""
+    points = []
+    for tooth in range(6):
+        for angle, radius in ((-19, 4.9), (-13, 7.1), (13, 7.1), (19, 4.9)):
+            turn = math.radians(tooth * 60 + 30 + angle)
+            points.append((round(8 + radius*math.cos(turn), 2), round(8 + radius*math.sin(turn), 2)))
+    hub = [(round(8 + 2.2*math.cos(math.radians(a)), 2), round(8 + 2.2*math.sin(math.radians(a)), 2))
+           for a in range(0, 361, 30)]
+    return tuple(points + points[:1]), tuple(hub)
+
+
 def watch(results, stop, pins=None):
     monitor = Monitor(sources=Sources(), pins=pins)
     while not stop.is_set():
@@ -202,6 +234,12 @@ class Dashboard:
         self.warning = ""
         self.loading = True
         self.results = queue.SimpleQueue()
+        self.updates = queue.SimpleQueue()
+        self.update = None  # Tag of a newer release.
+        self.dismissed = None  # The release whose suggestion was closed.
+        self.finished_at = {}  # Task key -> when it last ended, to tell a repeating check from a result.
+        self.hook_tip = False  # Suggest connecting the Claude Code hook; main() decides.
+        self.placed = None  # Window position of the last second, saved once it stays the same.
         self.stop = threading.Event()
         self.width, self.height = 484 if WINDOWS else 464, 630  # Malgun Gothic runs wider.
         self.fonts = {}
@@ -225,7 +263,8 @@ class Dashboard:
         root.minsize(self.px(380), self.px(310))
         width = self.px(self.width)
         height = min(self.px(self.height), root.winfo_screenheight() - self.px(150))
-        root.geometry(f"{width}x{height}+{max(0,root.winfo_screenwidth()-width-self.px(36))}+{self.px(64)}")
+        root.geometry(self.saved_place() or
+                      f"{width}x{height}+{max(0,root.winfo_screenwidth()-width-self.px(36))}+{self.px(64)}")
         self.icon = tk.PhotoImage(width=32, height=32)
         self.icon.put("#103E43", to=(0,0,32,32))
         for i, h in enumerate((8, 20, 13)):
@@ -280,6 +319,30 @@ class Dashboard:
         threading.Thread(target=watch, args=(self.results, self.stop, self.pins), daemon=True).start()
         self.tick()
 
+    def saved_place(self):
+        """Where the window was last time, if that is still on a screen."""
+        match = re.fullmatch(r"(\d+)x(\d+)\+(-?\d+)\+(-?\d+)", str(self.settings["window"]))
+        if not match:
+            return None
+        w, h, x, y = map(int, match.groups())
+        w, h = max(w, self.px(380)), max(h, self.px(310))
+        # The middle of the title bar must be reachable.
+        return f"{w}x{h}+{x}+{y}" if desktop.on_screen(x + w/2, y + self.px(12)) else None
+
+    def remember_place(self):
+        """Called every second: save the place once the user stopped moving or resizing the window."""
+        if self.window_hidden or self.root.state() != "normal":
+            return
+        place = self.root.geometry()
+        if self.small:
+            place = self.normal_size + place[place.index("+"):]
+        if place == self.placed and place != self.settings["window"]:
+            try:
+                self.settings.set("window", place)
+            except OSError:
+                pass
+        self.placed = place
+
     def korean_shortcut(self, e, actions=None):
         from mac_entry import korean_shortcut
         actions = actions or {"z": self.undo, "p": self.toggle_pin, "w": self.close,
@@ -308,6 +371,10 @@ class Dashboard:
 
     def status(self, task, now):
         return task.status(now, self.settings.stale)
+
+    def quiet(self, task):
+        """How long without a record made this task worth a look; running tool calls get an hour."""
+        return "1시간" if task.running else f"{self.settings['stale_minutes']}분"
 
     def bring_front(self, tab=None):
         """Show the window in front with focus, even when hidden, minimized or behind other windows."""
@@ -365,22 +432,80 @@ class Dashboard:
                               command=lambda: self.change("stale_minutes", 0))
         menu.add_cascade(label="오래 조용하면 확인 필요로 표시", menu=stale)
         for key, label in (("notify", "상태가 바뀌면 알림 보내기"), ("pet", "바탕화면 펫 보이기"),
-                           ("export_titles", "상태 파일에 작업 제목 포함")):
+                           ("export_titles", "상태 파일에 작업 제목 포함"), ("update_check", "새 버전 알리기")):
             if key == "notify" and not MENU:
                 continue
             var = tk.BooleanVar(value=self.settings[key])
             setattr(self, "var_" + key, var)
             menu.add_checkbutton(label=label, variable=var, command=lambda k=key, v=var: self.change(k, v.get()))
+        if MENU:
+            self.var_login = tk.BooleanVar(value=desktop.starts_at_login())
+            menu.add_checkbutton(label="로그인할 때 자동으로 실행", variable=self.var_login,
+                                 command=lambda: self.set_login(self.var_login.get()))
         menu.add_separator()
+        if self.update:
+            menu.add_command(label=f"새 버전 {self.update} 설치 방법", command=self.show_update)
         if claude_hooks.installed():
             menu.add_command(label="Claude Code 훅 연결 해제", command=lambda: self.hooks(False))
         else:
             menu.add_command(label="Claude Code 훅 연결하기", command=lambda: self.hooks(True))
+        menu.add_separator()
+        menu.add_command(label=f"버전 {updates.VERSION}", state="disabled")
         x, y = (e.x_root, e.y_root) if e else (self.root.winfo_rootx() + self.px(20), self.root.winfo_rooty() + self.px(50))
         try:
             menu.tk_popup(x, y)
         finally:
             menu.grab_release()
+
+    def set_login(self, on):
+        try:
+            desktop.start_at_login(on)
+        except OSError:
+            messagebox.showerror(TITLE, "자동 실행 설정을 바꾸지 못했습니다.", parent=self.root)
+
+    def show_update(self):
+        command = updates.install_command(self.update)
+        if not command:  # Run from a folder or set up by the installer: let the user pick the file.
+            webbrowser.open(updates.PAGE)
+            return
+        place = "터미널" if MAC else "PowerShell"
+        if messagebox.askokcancel(TITLE, f"새 버전 {self.update}이 나왔습니다. (지금 버전 {updates.VERSION})\n\n"
+                                  f"설치 명령을 복사할까요? {place}에 붙여 넣으면 앱을 새 버전으로 바꾸고 다시 엽니다.",
+                                  parent=self.root):
+            self.root.clipboard_clear()
+            self.root.clipboard_append(command)
+
+    def dismiss_update(self):
+        self.dismissed, self.update = self.update, None  # Suggested again the next time the app starts.
+        self.render()
+
+    def dismiss_hook_tip(self):
+        self.hook_tip = False
+        self.change("hook_tip", False)
+
+    def banner(self):
+        """The one suggestion to show above the list, as text, button, action and dismissal."""
+        if self.tab == TODO_TAB or self.editing or self.small:
+            return None
+        if self.hook_tip:
+            return ("훅을 연결하면 승인 대기를 정확히 알려 줍니다.", "연결", lambda: self.hooks(True), self.dismiss_hook_tip)
+        if self.update and self.settings["update_check"]:
+            return f"새 버전 {self.update}이 나왔습니다.", "업데이트", self.show_update, self.dismiss_update
+        return None
+
+    def draw_banner(self, text, label, action, dismiss):
+        c, w, top = self.canvas, self.width, TABS_BOTTOM + 1
+        mid = top + BANNER/2
+        c.create_rectangle(0, self.px(top), self.px(w), self.px(top+BANNER), fill=MINT, outline="")
+        width = self.typeface(12, True).measure(label) / self.scale + 22
+        left = w - 42 - width
+        self.text(c, 20, mid, text, 12.5, INK, width=left-30)
+        self.box(c, left, mid-13, left+width, mid+13, TEAL, 7)
+        self.text(c, left+width/2, mid, label, 12, PAPER, True, "center")
+        c.create_line(*map(self.px, (w-28, mid-4, w-20, mid+4)), fill=MUTED, width=self.px(1.5))
+        c.create_line(*map(self.px, (w-28, mid+4, w-20, mid-4)), fill=MUTED, width=self.px(1.5))
+        self.buttons.append((left, mid-13, left+width, mid+13, action))
+        self.buttons.append((w-36, mid-14, w-10, mid+14, dismiss))
 
     def change(self, key, value):
         try:
@@ -405,6 +530,8 @@ class Dashboard:
         except (OSError, ValueError) as error:
             messagebox.showerror(TITLE, f"Claude Code 설정을 바꾸지 못했습니다.\n{error}", parent=self.root)
             return
+        self.hook_tip = False
+        self.render()
         messagebox.showinfo(TITLE, "훅을 연결했습니다." if on else "훅 연결을 해제했습니다.", parent=self.root)
 
     def toggle_pet(self, on):
@@ -465,11 +592,15 @@ class Dashboard:
                 before = self.seen.get(key)
                 if before == state or before is None and state != "waiting":
                     continue
+                if state == "done":
+                    ended, self.finished_at[key] = self.finished_at.get(key, 0), now
+                    if task.resumed and task.last - task.start < 60 and now - ended < 600:
+                        continue  # A session that checks on something every minute would never stop talking.
                 name = task.project or task.title
                 if state == "waiting":
                     message = "승인이나 답변을 기다리고 있습니다"
                 elif state == "stale" and before in ("active", "running"):
-                    message = f"{self.settings['stale_minutes']}분 넘게 새 기록이 없습니다"
+                    message = f"{self.quiet(task)} 넘게 새 기록이 없습니다"
                 elif state == "done" and before in ("active", "running", "waiting", "stale"):
                     message = "응답을 마쳤습니다"
                 else:
@@ -901,6 +1032,9 @@ class Dashboard:
             self.render()
 
     def tick(self):
+        while not self.updates.empty():
+            tag = self.updates.get()
+            self.update = None if tag == self.dismissed else tag
         while not self.results.empty():
             tasks, self.warning, self.checked = self.results.get()
             self.loading = False
@@ -914,6 +1048,7 @@ class Dashboard:
                 self.export()
         self.flash = {k:v for k,v in self.flash.items() if v > time.time()}
         self.check_show_request()
+        self.remember_place()
         if self.window_hidden and not self.can_hide():
             self.bring_front()  # The pet and the menu are gone, so nothing else could show the window.
         self.render()
@@ -951,6 +1086,10 @@ class Dashboard:
             self.todos.hide()
         rows = [(t,s) for t,s in rows if not self.tab or GROUP[s]==self.tab]
         top, footer_height = (TABS_BOTTOM+44, 62) if self.editing else (TABS_BOTTOM, 38)
+        banner = self.banner()
+        if banner:
+            self.draw_banner(*banner)
+            top += BANNER
         height = max(1, h-top-footer_height)
         self.listing.place(x=0, y=self.px(top+1), width=self.px(w), height=self.px(height-1))
         if self.editing:
@@ -977,7 +1116,9 @@ class Dashboard:
         self.text(c, 20, 32, "AI 작업", 18, INK, True)
         title = 20 + self.typeface(18, True).measure("AI 작업") / self.scale
         self.buttons.append((14, 12, title+4, 52, "settings"))
-        icons = [] if self.tab == TODO_TAB else [("편집", self.toggle_edit, "edit", False)]
+        icons = [("설정", "settings", "gear", False)]
+        if self.tab != TODO_TAB:
+            icons.append(("편집", self.toggle_edit, "edit", False))
         icons += [("숨기기", self.hide_window, "hide", False),
                   ("창 고정 켜짐" if self.pinned else "창 고정", self.toggle_pin, "window", self.pinned),
                   ("작게 보기", self.toggle_size, "shrink", False)]
@@ -993,6 +1134,7 @@ class Dashboard:
 
     # 16px line icons centered in 28px targets, with 4px between targets.
     ICONS = {
+        "gear": gear(),
         "edit": (((2,14),(3,10),(10.8,2.2),(12,1.8),(13,2.3),(13.7,3),(14.2,4),(13.8,5.2),(6,13),(2,14)),
                  ((9,4),(12,7))),
         "hide": (((2,2),(14,14)), ((4.5,4.5),(2.5,6),(1,8),(2.5,10),(4.5,11.5),(6.2,12.3),
@@ -1010,7 +1152,9 @@ class Dashboard:
         color = TEAL if on else ICON
         if self.tip == name:
             color = "#103E43" if on else INK
-        if tk.TkVersion >= 9:  # SVG keeps fractional strokes smooth on Windows.
+        # SVG keeps fractional strokes smooth on Windows. A Mac canvas already draws at the full
+        # resolution of a Retina screen, where a 16px picture would look soft.
+        if tk.TkVersion >= 9 and not MAC:
             size = self.px(16)
             key = kind, color, size
             if key not in self.icon_images:
@@ -1304,8 +1448,7 @@ class Dashboard:
         elif state == "waiting":
             note = "대화에서 질문이나 승인 요청을 확인해 주세요."
         elif state == "stale":
-            minutes = self.settings["stale_minutes"]
-            note = f"{minutes}분 이상 새 기록이 없습니다. 대화에서 상태를 확인하세요."
+            note = f"{self.quiet(task)} 이상 새 기록이 없습니다. 대화에서 상태를 확인하세요."
         else:
             return
         self.text(c, 42, y+59, note, 12, MUTED if state in ("active", "running") else WARN, width=w-58)
@@ -1322,8 +1465,17 @@ def main():
             register_url()
         except OSError:
             pass  # Links stay unavailable; everything else works.
+    for refresh in (claude_hooks.refresh, desktop.refresh_login):
+        try:
+            refresh()
+        except Exception:
+            pass  # Neither may keep the dashboard from starting.
     app = tk.Tk()
     dashboard = Dashboard(app)
+    dashboard.hook_tip = (dashboard.settings["hook_tip"] and claude_hooks.CLAUDE_HOME.is_dir()
+                          and not claude_hooks.installed())
+    threading.Thread(target=watch_updates, args=(dashboard.updates, dashboard.stop,
+                                                 lambda: dashboard.settings["update_check"]), daemon=True).start()
     if dashboard.todos and "--todos" in sys.argv:
         dashboard.select(TODO_TAB)
     if tab is not None:

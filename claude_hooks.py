@@ -60,10 +60,13 @@ def read(path):
     return data
 
 
+def mine(hook):
+    return isinstance(hook, dict) and MARKER in str(hook.get("command", ""))
+
+
 def ours(entry):
     hooks = entry.get("hooks") if isinstance(entry, dict) else None
-    return isinstance(hooks, list) and any(
-        isinstance(h, dict) and MARKER in str(h.get("command", "")) for h in hooks)
+    return isinstance(hooks, list) and any(map(mine, hooks))
 
 
 def installed(claude_home=CLAUDE_HOME):
@@ -76,6 +79,7 @@ def installed(claude_home=CLAUDE_HOME):
 
 
 def write(path, data):
+    path = path.resolve()  # settings.json may be a link into a dotfiles folder.
     path.parent.mkdir(parents=True, exist_ok=True)
     backup = path.with_name(path.name + ".aiworkmonitor-backup")
     if path.exists() and not backup.exists():
@@ -86,10 +90,17 @@ def write(path, data):
 
 
 def strip(hooks):
-    """Remove our entries and the event lists that only held them."""
+    """Remove our commands, and the entries and event lists that only held them."""
     for event in list(hooks):
         if isinstance(hooks[event], list):
-            kept = [e for e in hooks[event] if not ours(e)]
+            kept = []
+            for entry in hooks[event]:
+                if ours(entry):
+                    rest = [h for h in entry["hooks"] if not mine(h)]
+                    if not rest:
+                        continue
+                    entry = {**entry, "hooks": rest}  # Another tool's command shares the entry.
+                kept.append(entry)
             if kept:
                 hooks[event] = kept
             else:
@@ -113,6 +124,27 @@ def install(claude_home=CLAUDE_HOME, source=SOURCE, target=TARGET, python=None):
             entry = {"matcher": matcher, **entry}
         hooks.setdefault(event, []).append(entry)
     write(path, data)
+
+
+def refresh(claude_home=CLAUDE_HOME, source=SOURCE, target=TARGET):
+    """After an app update, bring a connected hook up to date; an unconnected one is left alone."""
+    path = settings_path(claude_home)
+    hooks = read(path).get("hooks")
+    if not isinstance(hooks, dict):
+        return
+    commands = [h["command"] for entries in hooks.values() if isinstance(entries, list)
+                for entry in entries if ours(entry) for h in entry["hooks"] if mine(h)]
+    if not commands:
+        return
+    def missing(line):
+        return line.startswith('"') and not os.path.exists(line.split('"')[1])
+    if not installed(claude_home) or any(map(missing, commands)):
+        install(claude_home, source, target)  # A new event, or the Python it ran with is gone.
+    elif not target.exists() or target.read_bytes() != source.read_bytes():
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temp = target.with_suffix(".tmp")
+        shutil.copyfile(source, temp)
+        temp.replace(target)
 
 
 def uninstall(claude_home=CLAUDE_HOME):
