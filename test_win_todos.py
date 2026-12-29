@@ -86,7 +86,43 @@ class TodoTests(unittest.TestCase):
         self.assertFalse(entry.get())
         entry.unmapped(None)
 
-    def test_edit_uses_single_line_entry_and_keeps_long_text(self):
+    def test_multiline_input_display_and_reload(self):
+        from win_entry import WM_CHAR, send
+        p = self.panel
+        entry = p.entry
+        entry.resize(SimpleNamespace(width=self.app.px(300), height=self.app.px(30)))
+        entry.replace_text("첫 줄")
+        with patch("win_entry.key_state", side_effect=lambda vk: -1 if vk == 0x10 else 0):
+            send(entry.hwnd, WM_CHAR, 13, 0)
+        self.assertFalse(entry.pending)
+        self.assertEqual(entry.get(), "첫 줄\n")
+        entry.replace_text("  첫 줄\r\n둘째 줄\r\n\r\n마지막 줄\r\n")
+        viewport = p.viewport
+        entry.dispatch()
+        self.assertLess(p.viewport, viewport)
+        entry.unmapped(None)
+        with patch("win_entry.key_state", return_value=0):
+            send(entry.hwnd, WM_CHAR, 13, 0)
+        entry.dispatch()
+        entry.unmapped(None)
+        p.change_day(p.day)
+        self.assertEqual(p.items, [{"text":"  첫 줄\n둘째 줄\n\n마지막 줄\n", "done":False}])
+        self.assertEqual(p.viewport, viewport)
+        top, bottom, _ = p.bounds[0]
+        self.assertGreaterEqual(bottom-top, 5*entry.line_height)
+
+    def test_long_input_wraps_without_inserting_line_breaks(self):
+        entry = self.panel.entry
+        entry.resize(SimpleNamespace(width=self.app.px(250), height=self.app.px(30)))
+        text = "긴 문장 " * 60 + "끝"
+        entry.replace_text(text)
+        entry.dispatch()
+        entry.unmapped(None)
+        self.assertEqual(entry.lines, 5)
+        self.panel.add()
+        self.assertEqual(self.panel.items[0]["text"], text)
+
+    def test_edit_keeps_multiline_and_long_text(self):
         from win_entry import WindowsEntry, WM_CHAR
         from win_todos import TodoEditDialog
         from tkinter import simpledialog
@@ -96,7 +132,7 @@ class TodoTests(unittest.TestCase):
             dialog.withdraw()
             dialog.body(tk.Frame(dialog))
 
-        original = "긴 한글 입력 확인 " * 12
+        original = "첫 줄\n" + "긴 한글 입력 확인 " * 12
         with patch.object(simpledialog.Dialog, "__init__", init_hidden):
             dialog = TodoEditDialog(self.app, original)
         entry = dialog.entry

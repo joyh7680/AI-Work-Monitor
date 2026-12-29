@@ -12,7 +12,7 @@ LINE, TEAL = "#ECEBE7", "#1F7A5C"
 
 
 class TodoEditDialog(simpledialog.Dialog):
-    """Use the same single-line native control for creating and editing tasks."""
+    """Use the same native control for creating and editing tasks."""
     def __init__(self, app, text):
         self.app = app
         self.original = text
@@ -23,12 +23,12 @@ class TodoEditDialog(simpledialog.Dialog):
         self.resizable(False, False)
         self.configure(bg=BG)
         master.configure(bg=BG, padx=px(12), pady=px(8))
-        tk.Label(master, text="할 일", font=self.app.typeface(13, True),
+        tk.Label(master, text="할 일   ·   Shift+Enter로 줄바꿈", font=self.app.typeface(13, True),
                  bg=BG, fg=INK).pack(anchor="w", pady=(0,px(6)))
         border = tk.Frame(master, bg=PAPER, highlightbackground=TEAL, highlightthickness=1)
         border.pack(fill="x")
         self.entry = WindowsEntry(border, self.app, self.ok, cancel=self.cancel, initial=self.original)
-        self.entry.configure(width=px(302), height=px(30))
+        self.entry.configure(width=px(302), height=px(30)+(self.entry.MAX_LINES-1)*self.entry.line_height)
         self.entry.pack(padx=px(10), pady=px(5))
         return self.entry
 
@@ -46,8 +46,8 @@ class TodoEditDialog(simpledialog.Dialog):
 
     def validate(self):
         self.entry.finish_composition()
-        self.value = self.entry.get().strip()
-        return bool(self.value)
+        self.value = self.entry.get()
+        return bool(self.value.strip())
 
     def apply(self):
         self.result = self.value
@@ -66,7 +66,7 @@ class TodoPanel:
         self.loaded = False
         self.panel = tk.Canvas(dashboard.canvas, bg=BG, highlightthickness=0)
         self.rows = tk.Canvas(self.panel, bg=BG, highlightthickness=0)
-        self.entry = WindowsEntry(self.panel, dashboard, self.add)
+        self.entry = WindowsEntry(self.panel, dashboard, self.add, on_lines_changed=self.draw)
         self.strike = dashboard.typeface(14,False).copy()
         self.strike.configure(overstrike=True)
         self.menu = tk.Menu(self.panel, tearoff=False)
@@ -146,8 +146,8 @@ class TodoPanel:
 
     def add(self, event=None):
         self.entry.finish_composition()
-        value = self.entry.get().strip()
-        if value and self.save([*self.items, {"text":value, "done":False}]):
+        value = self.entry.get()
+        if value.strip() and self.save([*self.items, {"text":value, "done":False}]):
             self.entry.replace_text("")
             self.scroll(self.total)
         self.entry.focus_set()
@@ -165,7 +165,7 @@ class TodoPanel:
         value = TodoEditDialog(self.app, self.items[index]["text"]).result
         if day == self.day and value and value.strip():
             items = self.items.copy()
-            items[index] = {"text":value.strip(), "done":False}
+            items[index] = {"text":value, "done":False}
             self.save(items)
 
     def hit(self, event):
@@ -207,6 +207,8 @@ class TodoPanel:
             self.menu.grab_release()
 
     def draw(self):
+        if not self.size:
+            return
         app, c = self.app, self.panel
         w,h = self.size
         h -= 97
@@ -230,12 +232,14 @@ class TodoPanel:
         app.box(c,16,48,w-16,53,LINE,2)
         if done:
             app.box(c,16,48,16+(w-32)*done/count,53,TEAL,2)
-        app.box(c,16,66,w-99,108,PAPER,9,"#B7CEC9")
-        self.entry.place(x=px(28),y=px(72),height=px(30),width=px(w-142))
-        button(w-90,71,74,"＋ 추가",self.add,TEAL,PAPER)
-        self.viewport = h-160
-        self.rows.place(x=0,y=px(120),width=px(w),height=px(self.viewport))
-        app.text(c,17,h-20,"Enter로 추가  ·  항목을 클릭해 수정",12,MUTED)
+        # Leave room for at least one task in short windows.
+        extra = min((self.entry.lines-1)*self.entry.line_height/app.scale, max(0,h-210))
+        app.box(c,16,66,w-99,108+extra,PAPER,9,"#B7CEC9")
+        self.entry.place(x=px(28),y=px(72),height=px(30+extra),width=px(w-142))
+        button(w-90,71+extra/2,74,"＋ 추가",self.add,TEAL,PAPER)
+        self.viewport = h-160-extra
+        self.rows.place(x=0,y=px(120+extra),width=px(w),height=px(self.viewport))
+        app.text(c,17,h-20,"Enter로 추가  ·  Shift+Enter로 줄바꿈",12,MUTED)
         if self.history:
             app.text(c,w-17,h-20,"실행 취소  Ctrl+Z",12,TEAL,True,"e")
             self.actions.append((w-145,h-37,w-10,h,self.undo))
