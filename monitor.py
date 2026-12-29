@@ -22,6 +22,7 @@ ORDER = APP_DATA / "order.json"
 SETTINGS = APP_DATA / "settings.json"
 HOOK_STATES = APP_DATA / "hooks"
 STALE = 300
+RUN_STALE = 3600  # Even a tool call that is still running deserves a look after an hour without a record.
 STALE_CHOICES = (1, 3, 5, 10, 15, 30)
 DAY = 24 * 3600
 THREAD = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
@@ -53,6 +54,7 @@ class Task:
     origin: dict = field(default_factory=dict)
     # Which tool the task comes from when it is neither Codex nor Claude Code (see sources.py).
     source: str = ""
+    resumed: bool = False  # Claude started this turn by itself, without a prompt.
 
     @property
     def claude(self):
@@ -72,7 +74,7 @@ class Task:
         if self.state == "active":
             if self.waiting:
                 return "waiting"
-            if self.running:
+            if self.running and not (stale and now - self.last >= max(stale, RUN_STALE)):
                 return "running"
             if stale and now - self.last >= stale:
                 return "stale"
@@ -239,12 +241,17 @@ class ClaudeReader(Reader):
                 return
             t.turn = row.get("uuid")
             t.title = self.custom_title or prompt or "첨부 파일 작업"
-            t.state, t.start, t.last, t.note = "active", stamp, stamp, ""
+            t.state, t.start, t.last, t.note, t.resumed = "active", stamp, stamp, "", False
             t.waiting.clear()
             t.running.clear()
             return
         if t.state != "active":
-            return
+            if kind != "assistant" or not any(b.get("type") == "tool_use" for b in blocks):
+                return
+            # Claude went back to work by itself, for example when a background task ended.
+            # The turn stays the same, so an item the user deleted stays deleted until a new request.
+            t.turn = t.turn or row.get("uuid")
+            t.state, t.start, t.note, t.resumed = "active", stamp, "", True
         t.last = stamp
         if kind == "system" and row.get("subtype") == "turn_duration":
             t.state = "done"
@@ -392,7 +399,8 @@ class TaskOrder:
 class Settings:
     """User choices that change how tasks are judged and shown."""
     DEFAULTS = {"stale_minutes": 5, "notify": True, "export_titles": False, "pet": True,
-                "pet_size": 1.0, "pet_bubbles": True, "pet_still": False, "pet_path": ""}
+                "pet_size": 1.0, "pet_bubbles": True, "pet_still": False, "pet_path": "",
+                "update_check": True, "hook_tip": True, "window": ""}
     PET_SIZES = (0.75, 1.0, 1.25, 1.5)
 
     def __init__(self, path=SETTINGS):
@@ -406,11 +414,12 @@ class Settings:
             minutes = saved.get("stale_minutes")
             if minutes == 0 or minutes in STALE_CHOICES:
                 self.values["stale_minutes"] = minutes
-            for key in ("notify", "export_titles", "pet", "pet_bubbles", "pet_still"):
+            for key in ("notify", "export_titles", "pet", "pet_bubbles", "pet_still", "update_check", "hook_tip"):
                 if isinstance(saved.get(key), bool):
                     self.values[key] = saved[key]
-            if isinstance(saved.get("pet_path"), str):
-                self.values["pet_path"] = saved["pet_path"]
+            for key in ("pet_path", "window"):
+                if isinstance(saved.get(key), str):
+                    self.values[key] = saved[key]
             if saved.get("pet_size") in self.PET_SIZES and not isinstance(saved.get("pet_size"), bool):
                 self.values["pet_size"] = float(saved["pet_size"])
 
@@ -493,8 +502,62 @@ class HookStates:
         return task
 
 
+def alive(pid):
+    if sys.platform == "win32":  # os.kill would end the process there.
+        import opener
+        return bool(opener.process_name(pid))
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        pass
+    return True
+
+
+class LiveSessions:
+    """Claude Code keeps sessions/<pid>.json while a session runs. A session is reported as ended only
+    when its process is gone, or when its file was there before; older versions write no such files."""
+
+    def __init__(self, folder):
+        self.folder = folder
+        self.cache = {}
+        self.seen = set()
+        self.gone = {}
+
+    def ended(self, now=None):
+        """Sessions whose Claude Code process is known to be gone: id -> when that was noticed.
+
+        A record written after that moment proves the session lives on elsewhere, for example
+        in a container whose process numbers mean nothing here."""
+        cache, live, dead = {}, set(), set()
+        try:
+            paths = list(self.folder.glob("*.json"))
+        except OSError:
+            return {}
+        for path in paths:
+            try:
+                version = path.stat().st_mtime_ns
+                entry = self.cache.get(path)
+                if not entry or entry[0] != version:
+                    row = json.loads(path.read_text(encoding="utf-8"))
+                    entry = version, int(row["pid"]), str(row["sessionId"])
+            except (OSError, ValueError, TypeError, KeyError):
+                entry = self.cache.get(path)  # Being rewritten: keep what it said.
+                if not entry:
+                    continue
+            cache[path] = entry
+            (live if alive(entry[1]) else dead).add(entry[2])
+        self.cache = cache
+        self.seen |= live
+        now = time.time() if now is None else now
+        self.gone = {key: self.gone.get(key, now) for key in (dead | self.seen) - live}
+        return self.gone
+
+
 class Monitor:
     def __init__(self, home=HOME, claude_home=CLAUDE_HOME, hooks=None, sources=None, pins=None):
+        self.live = LiveSessions(claude_home / "sessions")
         self.root = home / "sessions"
         self.claude_root = claude_home / "projects"
         self.index = home / "session_index.jsonl"
@@ -537,6 +600,7 @@ class Monitor:
         tasks = []
         now = time.time()
         hooks = self.hooks.load()
+        ended = self.live.ended()
         pinned = self.pins.keys if self.pins else frozenset()
         sources = ((p, Reader) for p in self.root.rglob("rollout-*.jsonl") if THREAD.fullmatch(p.stem[-36:]))
         claude = ((p, ClaudeReader) for p in self.claude_root.glob("*/*.jsonl") if THREAD.fullmatch(p.stem))
@@ -560,6 +624,10 @@ class Monitor:
             t = replace(reader.task, waiting=reader.task.waiting.copy(), running=dict(reader.task.running))
             if t.claude:
                 HookStates.apply(t, hooks.get(t.key.removeprefix("claude:")))
+                if t.state == "active" and t.last <= ended.get(t.key.removeprefix("claude:"), 0):
+                    t.state, t.note = "stopped", ""  # The terminal was closed while Claude worked.
+                    t.waiting.clear()
+                    t.running.clear()
             if now - t.last > DAY and t.key not in pinned:
                 continue
             t.title = t.title or self.titles.get(t.key) or t.project or "새 작업"

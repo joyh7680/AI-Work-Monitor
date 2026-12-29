@@ -19,14 +19,14 @@ INFO = {
     "CFBundlePackageType": "APPL",
     "CFBundleInfoDictionaryVersion": "6.0",
     "CFBundleShortVersionString": "1.2.0",
-    "CFBundleVersion": "3",
+    "CFBundleVersion": "4",
     "CFBundleIconFile": "Monitor.icns",
     "NSHighResolutionCapable": True,
     # Other apps open the dashboard with aiworkmonitor://show?tab=attention.
     "CFBundleURLTypes": [{"CFBundleURLName": "AI Work Monitor", "CFBundleURLSchemes": ["aiworkmonitor"]}],
 }
 SOURCES = ("dashboard.pyw", "monitor.py", "claude_hooks.py", "monitor_hook.py", "opener.py", "pet.py",
-           "pet_mac.swift", "sources.py", "macwindow.py", "mac_entry.py", "todos.py")
+           "pet_mac.swift", "sources.py", "macwindow.py", "mac_entry.py", "todos.py", "desktop.py", "updates.py")
 
 
 def uint(value):
@@ -65,6 +65,16 @@ def app_icon():
         data = icon_png(size)
         icons.extend(kind + uint(len(data)+8) + data)
     return b"icns" + uint(len(icons)+8) + icons
+
+
+def ico():
+    """The same picture as a Windows .ico, for the shortcuts."""
+    images = [(size, icon_png(size)) for size in (16, 24, 32, 48, 256)]
+    header, offset = struct.pack("<HHH", 0, 1, len(images)), 6 + 16*len(images)
+    for size, data in images:
+        header += struct.pack("<BBBBHHII", size % 256, size % 256, 0, 0, 1, 32, len(data), offset)
+        offset += len(data)
+    return header + b"".join(data for _, data in images)
 
 
 def build(destination):

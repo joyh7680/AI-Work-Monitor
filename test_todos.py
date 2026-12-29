@@ -192,6 +192,124 @@ class TodoTests(unittest.TestCase):
         self.app.undo()
         self.assertEqual(len(p.items),9)
 
+    def test_midnight_moves_on_and_takes_the_draft_along(self):
+        import todos
+        p, day = self.panel, self.panel.day
+
+        class Tomorrow(todos.date):
+            @classmethod
+            def today(cls):
+                return day + timedelta(days=1)
+
+        p.entry.replace_text("쓰던 글")
+        with patch.object(todos, "date", Tomorrow):
+            p.dialog = True  # Editing a task: wait until it is saved.
+            self.app.render()
+            self.assertEqual(p.day, day)
+            p.dialog = False
+            self.app.render()
+            self.assertEqual((p.day, p.entry.get()), (day + timedelta(days=1), "쓰던 글"))
+            p.add()
+            p.change_day(day)
+        self.assertEqual((p.items, p.entry.get()), ([], ""))
+
+    def test_unreadable_list_is_reported_once(self):
+        import todos
+        p = self.panel
+        path = p.folder / f"{p.day}.json"
+        path.write_text("{broken")
+        p.loaded, p.size = False, None
+        # The dashboard keeps drawing every second while the message is open.
+        with patch.object(todos.messagebox, "showerror", side_effect=lambda *a, **k: self.app.render()) as error:
+            self.app.render()
+            error.assert_called_once()
+        self.assertFalse(p.save([]))
+        self.assertEqual(path.read_text(), "{broken")
+
+    def test_unfinished_tasks_are_offered_once(self):
+        p, today = self.panel, self.panel.day
+        old = today - timedelta(days=3)
+        p.write(old, [{"text":"남은 일", "done":False}, {"text":"끝낸 일", "done":True}])
+        p.load(today)
+        p.draw()
+        p.save([{"text":"오늘 일", "done":False}])
+        p.carry()
+        self.assertEqual([i["text"] for i in p.items], ["남은 일", "오늘 일"])
+        self.assertIsNone(p.leftover)
+        p.load(today)
+        self.assertIsNone(p.leftover)
+        self.assertEqual(len(p.read(old)), 2)  # The old day keeps its list.
+        p.write(old, [{"text":"남은 일", "done":False}])
+        p.load(today)
+        p.carry()
+        p.undo()
+        self.assertEqual(len(p.items), 2)
+        self.assertEqual(p.leftover[0], old)  # Undone, so offered again.
+        p.carry(False)
+        self.assertEqual((len(p.items), p.leftover), (2, None))
+
+    def test_drag_reorders_and_click_still_works(self):
+        p, px = self.panel, self.app.px
+        p.save([{"text":t, "done":False} for t in "가나다"])
+        at = lambda y: SimpleNamespace(x=px(90), y=px(y), x_root=0, y_root=0)
+        p.row_press(at(20))
+        p.row_drag(at(23))
+        self.assertIsNone(p.drag)  # A slight tremble is still a click.
+        with patch.object(p, "edit") as edit:
+            p.row_release(at(23))
+            edit.assert_called_once_with(0)
+        p.row_press(at(20))
+        p.row_drag(at(70))
+        p.row_release(at(70))
+        self.assertEqual([i["text"] for i in p.items], ["나", "가", "다"])
+        p.row_press(at(140))
+        p.row_drag(at(1))
+        p.row_release(at(1))
+        self.assertEqual([i["text"] for i in p.items], ["다", "나", "가"])
+        self.app.undo()
+        self.assertEqual([i["text"] for i in p.items], ["나", "가", "다"])
+
+    def test_undo_while_dragging_loses_nothing(self):
+        p, px = self.panel, self.app.px
+        p.save([{"text":t, "done":False} for t in "가나다라"])
+        p.save(p.items[:3])
+        at = lambda y: SimpleNamespace(x=px(90), y=px(y), x_root=0, y_root=0)
+        p.row_press(at(20))
+        p.row_drag(at(70))
+        self.app.undo()
+        p.row_drag(at(80))
+        p.row_release(at(80))
+        self.assertEqual("".join(i["text"] for i in p.read(p.day)), "가나다라")
+
+    def test_midnight_keeps_both_drafts(self):
+        import todos
+        p, day = self.panel, self.panel.day
+        next_day = day + timedelta(days=1)
+        for broken in (False, True):
+            p.load(day)
+            p.today, p.drafts = day, {next_day: "" if broken else "내일 것"}
+            p.entry.replace_text("쓰던 글")
+            if broken:
+                (p.folder / f"{next_day}.json").write_text("{")
+            with patch.object(todos, "date", SimpleNamespace(today=lambda: next_day)), \
+                    patch.object(todos.messagebox, "showerror"):
+                self.app.render()
+            self.assertEqual(p.entry.get(), "쓰던 글" if broken else "내일 것\n쓰던 글")
+
+    def test_carry_is_not_offered_twice_when_the_old_day_cannot_be_written(self):
+        p, today = self.panel, self.panel.day
+        old = today - timedelta(days=1)
+        p.write(old, [{"text":"남은 일", "done":False}])
+        p.load(today)
+        write = p.write
+        def refuse(day, items):
+            if day == old:
+                raise OSError
+            write(day, items)
+        with patch.object(p, "write", refuse):
+            p.carry()
+        self.assertEqual((len(p.items), p.leftover), (1, None))
+
     def show(self):
         """Map the window unseen, as only a mapped text field lays out its lines."""
         self.root.attributes("-alpha", 0)

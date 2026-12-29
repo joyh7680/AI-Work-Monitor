@@ -1,16 +1,22 @@
 import io
 import json
 import os
+import plistlib
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import claude_hooks
+import desktop
+import monitor
 import monitor_hook
 import opener
+import updates
 from monitor import HookStates, Monitor, Settings, Task
 
 KEY = "00000000-0000-0000-0000-000000000002"
@@ -45,12 +51,58 @@ class RunningTest(Base):
         task = self.read()
         self.assertEqual(task.cwd, "/Users/me/app")
         later = time.time() + 3600
-        self.assertEqual(task.status(later), "running")
+        self.assertEqual(task.status(later - 60), "running")
+        self.assertEqual(task.status(later + 60), "stale")  # Over an hour without a record.
+        self.assertEqual(task.status(later + 60, stale=0), "running")
         self.assertEqual(task.run_tool, "Bash")
         self.row("user", [{"type": "tool_result", "tool_use_id": "b1"}])
         task = self.read()
         self.assertEqual(task.status(later), "stale")
         self.assertEqual(task.status(later, stale=0), "active")
+
+    def test_claude_going_back_to_work_by_itself_is_a_new_turn(self):
+        self.monitor = Monitor(self.dir / "absent", self.dir / "claude", HookStates(self.dir / "hooks"))
+        self.row("user", "빌드해줘", uuid="a")
+        self.row("assistant", None, uuid="b", message={"content": [], "stop_reason": "end_turn"})
+        done = self.read()
+        self.assertEqual(done.state, "done")
+        self.row("user", "<task-notification>끝남</task-notification>", uuid="c")
+        self.row("assistant", [{"type": "text", "text": "확인했습니다"}], uuid="d")
+        self.assertEqual(self.read().state, "done")
+        self.row("assistant", [{"type": "tool_use", "name": "Bash", "id": "b1"}], uuid="e")
+        task = self.read()
+        self.assertEqual((task.status(time.time()), task.title), ("running", "빌드해줘"))
+        self.assertEqual(task.fingerprint, done.fingerprint)  # A deleted item stays deleted.
+        self.row("user", "하나 더", uuid="f")
+        self.assertNotEqual(self.read().fingerprint, done.fingerprint)
+
+    def test_session_whose_process_is_gone_is_stopped(self):
+        # Claude Code writes sessions/<pid>.json while it runs.
+        folder = self.dir / "claude" / "sessions"
+        folder.mkdir(parents=True)
+        self.monitor = Monitor(self.dir / "absent", self.dir / "claude", HookStates(self.dir / "hooks"))
+        self.row("user", "테스트 돌려줘", uuid="a")
+        self.row("assistant", [{"type": "tool_use", "name": "Bash", "id": "b1"}])
+        self.assertEqual(self.read().status(time.time()), "running")  # No session file: nothing is known.
+        file = folder / "12345.json"
+        file.write_text(json.dumps({"pid": 12345, "sessionId": KEY}))
+        with patch("monitor.alive", return_value=True):
+            self.assertEqual(self.read().state, "active")
+            file.write_text("{")  # Caught halfway through a rewrite.
+            self.assertEqual(self.read().state, "active")
+        with patch("monitor.alive", return_value=False):
+            self.assertEqual(self.read().status(time.time()), "stopped")
+        file.unlink()
+        self.assertEqual(self.read().state, "stopped")
+        time.sleep(0.01)
+        self.row("assistant", [{"type": "text", "text": "계속"}])  # A later record: it lives on elsewhere.
+        self.assertEqual(self.read().state, "active")
+
+    def test_alive(self):
+        self.assertTrue(monitor.alive(os.getpid()))
+        child = subprocess.Popen([sys.executable, "-c", ""])
+        child.wait()
+        self.assertFalse(monitor.alive(child.pid))
 
     def test_hook_waiting_done_and_origin(self):
         hooks = self.dir / "hooks"
@@ -223,6 +275,96 @@ class InstallTest(Base):
         with self.assertRaises(ValueError):
             claude_hooks.install(claude, target=self.dir / "h.py")
         self.assertEqual((claude / "settings.json").read_text(), "{broken")
+
+
+class RefreshHookTest(Base):
+    def test_app_update_reaches_a_connected_hook_only(self):
+        home, target, source = self.dir / "claude", self.dir / "data" / "monitor_hook.py", self.dir / "new.py"
+        source.write_text("new")
+        claude_hooks.refresh(home, source, target)
+        self.assertFalse(target.exists() or home.exists())
+        claude_hooks.install(home, source, target, python=sys.executable)
+        target.write_text("old")
+        before = (home / "settings.json").read_text()
+        claude_hooks.refresh(home, source, target)
+        self.assertEqual(target.read_text(), "new")
+        self.assertEqual((home / "settings.json").read_text(), before)
+        claude_hooks.install(home, source, target, python=self.dir / "removed" / "python3")
+        claude_hooks.refresh(home, source, target)
+        self.assertNotIn("removed", (home / "settings.json").read_text())
+
+    def test_refresh_keeps_other_hooks_and_links(self):
+        home, target, source = self.dir / "claude", self.dir / "data" / "monitor_hook.py", self.dir / "new.py"
+        source.write_text("new")
+        claude_hooks.install(home, source, target, python=self.dir / "removed" / "python3")
+        path, real = home / "settings.json", self.dir / "dotfiles.json"
+        data = json.loads(path.read_text())
+        data["hooks"]["Stop"][0]["hooks"][:0] = [{"type": "command", "command": "mine.sh"}, "odd"]
+        del data["hooks"]["Notification"]  # As if an older version had connected.
+        real.write_text(json.dumps(data))
+        path.unlink()
+        try:
+            path.symlink_to(real)
+        except OSError:
+            self.skipTest("links need a privilege on Windows")
+        target.unlink()
+        target.parent.rmdir()
+        claude_hooks.refresh(home, source, target)
+        self.assertTrue(path.is_symlink() and target.exists() and claude_hooks.installed(home))
+        self.assertIn({"type": "command", "command": "mine.sh"}, json.loads(real.read_text())["hooks"]["Stop"][0]["hooks"])
+        self.assertNotIn("removed", real.read_text())
+
+
+class UpdateTest(unittest.TestCase):
+    def test_versions(self):
+        tags = [{"tag_name": t} for t in ("v1.2.0-beta.9", "v1.2.0-beta.10", "nightly")]
+        self.assertEqual(updates.newest(tags + [{"tag_name": "v9.0.0", "draft": True}]), "v1.2.0-beta.10")
+        self.assertGreater(updates.parse("1.2.0"), updates.parse("1.2.0-beta.99"))
+        self.assertIsNone(updates.newest([]))
+        for tag, expected in (("v1.2.0", "v1.2.0"), ("v1.1.0", ""), ("v1.2.0-beta.3", "")):
+            with patch("updates.subprocess.run", return_value=Mock(stdout=json.dumps([{"tag_name": tag}]).encode())), \
+                    patch("updates.shutil.which", return_value="curl"):
+                self.assertEqual(updates.check("1.2.0-beta.3"), expected)
+        with patch("updates.subprocess.run", side_effect=OSError), patch("updates.shutil.which", return_value="curl"):
+            self.assertIsNone(updates.check())
+
+    def test_command_only_for_copies_the_script_installed(self):
+        inside = "AI Work Monitor.app/Contents/Resources/updates.py"
+        self.assertIn("AIWM_VERSION=v9 bash", updates.install_command("v9", Path("/Applications") / inside, False))
+        self.assertIsNone(updates.install_command("v9", Path("/Users/me/Downloads") / inside, False))
+        self.assertIsNone(updates.install_command("v9", Path("/src/updates.py"), False))
+        with tempfile.TemporaryDirectory() as local, patch.dict(os.environ, LOCALAPPDATA=local):
+            home = Path(local) / "Programs" / "AI Work Monitor"
+            home.mkdir(parents=True)
+            self.assertIn("'v9'", updates.install_command("v9", home / "updates.py", True))
+            (home / "unins000.exe").touch()
+            self.assertIsNone(updates.install_command("v9", home / "updates.py", True))
+
+
+class LoginTest(Base):
+    def test_command(self):
+        with patch.object(desktop, "MAC", True):
+            app = Path("/Applications/AI Work Monitor.app")
+            self.assertEqual(desktop.login_command(app / "Contents/Resources/dashboard.pyw"), ["/usr/bin/open", str(app)])
+            self.assertEqual(desktop.login_command(Path("/src/dashboard.pyw"), "/usr/bin/python3"),
+                             [str(Path("/usr/bin/python3")), str(Path("/src/dashboard.pyw"))])
+
+    @unittest.skipUnless(sys.platform == "darwin", "LaunchAgent")
+    def test_mac_agent(self):
+        with patch.object(desktop, "AGENT", self.dir / "agents" / "x.plist"):
+            self.assertFalse(desktop.starts_at_login())
+            desktop.start_at_login(True)
+            self.assertTrue(desktop.starts_at_login())
+            self.assertTrue(plistlib.loads(desktop.AGENT.read_bytes())["RunAtLoad"])
+            desktop.refresh_login()
+            desktop.AGENT.write_bytes(plistlib.dumps({"ProgramArguments": ["/gone/python3", "/gone/dashboard.pyw"]}))
+            desktop.refresh_login()  # The app was moved.
+            self.assertNotIn(b"/gone", desktop.AGENT.read_bytes())
+            desktop.start_at_login(False)
+            desktop.start_at_login(False)
+            self.assertFalse(desktop.starts_at_login())
+        self.assertTrue(desktop.on_screen(5, 5))
+        self.assertFalse(desktop.on_screen(-90000, 5))
 
 
 class OpenerTest(unittest.TestCase):

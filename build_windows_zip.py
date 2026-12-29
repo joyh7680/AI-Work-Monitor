@@ -11,7 +11,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parent
 FOLDER = "AI Work Monitor"
 SOURCES = ("dashboard.pyw", "monitor.py", "claude_hooks.py", "monitor_hook.py", "opener.py", "sources.py",
-           "macwindow.py", "mac_entry.py", "pet.py", "tray_win.ps1", "win_entry.py", "todos.py",
+           "macwindow.py", "mac_entry.py", "pet.py", "tray_win.ps1", "win_entry.py", "todos.py", "desktop.py", "updates.py", "app.ico",
            "Codex-실행.cmd", "LICENSE")
 
 
