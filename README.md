@@ -42,13 +42,15 @@ Mac에서 실행하거나 소스 코드에서 직접 실행하려면 Python 3.11
 
 Tcl/Tk가 포함된 Windows x64용 CPython 3.11 이상으로 `python build_windows_zip.py`를 실행하세요. `dist\AI-Work-Monitor-Windows.zip`과 설치 파일에 포함할 폴더를 생성합니다. [Inno Setup](https://jrsoftware.org/inno-setup/downloads) 6.7 이상에서 `windows\AI-Work-Monitor.iss`를 열고 **Build → Compile**을 선택하거나, 명령줄에서 `ISCC.exe windows\AI-Work-Monitor.iss`를 실행하세요. 설치 파일은 `dist\AI-Work-Monitor-Setup.exe`에 생성됩니다.
 
-## 오늘의 할 일 (Windows)
+## 오늘의 할 일
 
 ‘종료’ 오른쪽의 **오늘의 할 일** 탭에서 할 일을 입력하고 Enter를 누르세요. Shift+Enter로 줄을 바꾸거나 여러 줄을 붙여 넣으면 줄바꿈이 그대로 유지됩니다. 내용을 클릭하면 같은 방식으로 수정할 수 있습니다.
 
 할 일을 체크하면 취소선이 표시되고 편집이 잠깁니다. 체크를 해제하면 다시 수정할 수 있습니다. 날짜 옆의 화살표로 다른 날짜의 목록을 열 수 있습니다.
 
-할 일과 완료 여부는 `%LOCALAPPDATA%\AIWorkMonitor\todos`에 날짜별 JSON 파일로 저장합니다. 이 목록은 AI 작업 건수에 포함되지 않습니다.
+마지막 변경은 Ctrl+Z(Mac에서는 ⌘Z)로 취소할 수 있습니다. 항목의 **…** 버튼이나 마우스 오른쪽 버튼을 누르면 수정하거나 삭제할 수 있습니다.
+
+할 일과 완료 여부는 날짜별 JSON 파일로 저장합니다. 저장 위치는 Windows에서 `%LOCALAPPDATA%\AIWorkMonitor\todos`, Mac에서 `~/Library/Application Support/AIWorkMonitor/todos`입니다. 다른 컴퓨터와 동기화하지는 않습니다. 이 목록은 AI 작업 건수에 포함되지 않습니다.
 
 ## AI 작업 목록 관리
 

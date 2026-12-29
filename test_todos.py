@@ -1,4 +1,5 @@
 from datetime import timedelta
+import json
 from pathlib import Path
 import runpy
 import sys
@@ -8,10 +9,15 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from monitor import Task
+from monitor import HiddenTasks, PinnedTasks, Settings, Task, TaskOrder
 
 
-@unittest.skipUnless(sys.platform == "win32", "Windows-only preview")
+MAC = sys.platform == "darwin"
+windows = unittest.skipUnless(sys.platform == "win32", "Windows native text field")
+mac = unittest.skipUnless(MAC, "macOS text field")
+
+
+@unittest.skipUnless(MAC or sys.platform == "win32", "Windows and macOS only")
 class TodoTests(unittest.TestCase):
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()
@@ -20,7 +26,19 @@ class TodoTests(unittest.TestCase):
         self.root.withdraw()
         self.addCleanup(self.root.destroy)
         module = runpy.run_path(str(Path(__file__).with_name("dashboard.pyw")))
-        with patch("threading.Thread.start"):
+        folder = Path(self.folder.name)
+        (folder / "settings.json").write_text(json.dumps({"pet": False, "notify": False}))
+        # Never touch the real lists or the files of a dashboard that is running.
+        context = patch.dict(module["Dashboard"].__init__.__globals__, {
+            "HiddenTasks": lambda: HiddenTasks(folder / "hidden.json"),
+            "PinnedTasks": lambda: PinnedTasks(folder / "pinned.json"),
+            "TaskOrder": lambda: TaskOrder(folder / "order.json"),
+            "Settings": lambda: Settings(folder / "settings.json"), "MENU": False, "APP_DATA": folder,
+            "PID_FILE": folder / "pid", "SHOW_REQUEST": folder / "show", "STATE_FILE": folder / "state.json"})
+        context.start()
+        self.addCleanup(context.stop)
+        with patch("threading.Thread.start"), patch.object(module["macwindow"], "set_accessory"), \
+                patch.object(self.root, "after"):
             self.app = module["Dashboard"](self.root)
         self.panel = self.app.todos
         self.panel.folder = Path(self.folder.name)
@@ -57,7 +75,7 @@ class TodoTests(unittest.TestCase):
         p.row_click(SimpleNamespace(x=self.app.px(38),y=self.app.px(25)))
         p.change_day(p.day)
         self.assertTrue(p.items[0]["done"])
-        with patch("win_todos.TodoEditDialog") as dialog:
+        with patch("todos.TodoEditDialog") as dialog:
             dialog.return_value.result = "자료 수정"
             p.edit(0)
             dialog.assert_not_called()
@@ -68,6 +86,7 @@ class TodoTests(unittest.TestCase):
         self.assertEqual(p.items[0]["text"],"다음 주 발표 준비")
         self.assertEqual(len(self.app.finished),1)
 
+    @windows
     def test_native_return_waits_for_composition(self):
         from win_entry import WM_CHAR
         p = self.panel
@@ -86,6 +105,7 @@ class TodoTests(unittest.TestCase):
         self.assertFalse(entry.get())
         entry.unmapped(None)
 
+    @windows
     def test_multiline_input_display_and_reload(self):
         from win_entry import WM_CHAR, send
         p = self.panel
@@ -111,6 +131,7 @@ class TodoTests(unittest.TestCase):
         top, bottom, _ = p.bounds[0]
         self.assertGreaterEqual(bottom-top, 5*entry.line_height)
 
+    @windows
     def test_long_input_wraps_without_inserting_line_breaks(self):
         entry = self.panel.entry
         entry.resize(SimpleNamespace(width=self.app.px(250), height=self.app.px(30)))
@@ -122,9 +143,10 @@ class TodoTests(unittest.TestCase):
         self.panel.add()
         self.assertEqual(self.panel.items[0]["text"], text)
 
+    @windows
     def test_edit_keeps_multiline_and_long_text(self):
         from win_entry import WindowsEntry, WM_CHAR
-        from win_todos import TodoEditDialog
+        from todos import TodoEditDialog
         from tkinter import simpledialog
 
         def init_hidden(dialog, parent, title):
@@ -169,3 +191,99 @@ class TodoTests(unittest.TestCase):
         self.assertEqual(len(p.items),8)
         self.app.undo()
         self.assertEqual(len(p.items),9)
+
+    def show(self):
+        """Map the window unseen, as only a mapped text field lays out its lines."""
+        self.root.attributes("-alpha", 0)
+        self.root.deiconify()
+        self.root.update()
+
+    @mac
+    def test_mac_return_adds_and_shift_return_breaks_the_line(self):
+        p = self.panel
+        self.show()
+        p.entry.replace_text("첫 줄")
+        p.entry.newline()
+        self.assertEqual(p.entry.get(), "첫 줄\n")
+        viewport = p.viewport
+        p.entry.replace_text("  첫 줄\r\n둘째 줄\r\n\r\n마지막 줄\r\n")
+        self.root.update()
+        p.entry.dispatch()
+        self.assertEqual(p.entry.lines, 5)
+        self.assertLess(p.viewport, viewport)
+        self.assertEqual(p.entry.on_return(None), "break")
+        p.entry.dispatch()
+        self.assertEqual(p.items, [{"text":"  첫 줄\n둘째 줄\n\n마지막 줄\n", "done":False}])
+        self.assertEqual(p.viewport, viewport)
+        p.entry.unmapped(None)
+
+    @mac
+    def test_mac_long_input_wraps_to_five_lines(self):
+        entry = self.panel.entry
+        self.show()
+        text = "긴 문장 " * 60 + "끝"
+        entry.replace_text(text)
+        self.root.update()
+        entry.dispatch()
+        entry.unmapped(None)
+        self.assertEqual(entry.lines, 5)
+        self.panel.add()
+        self.assertEqual(self.panel.items[0]["text"], text)
+
+    @mac
+    def test_mac_return_during_composition_adds_once(self):
+        import mac_entry
+        p, entry = self.panel, self.panel.entry
+        entry.replace_text("한글 입")
+        entry.text.insert("insert", "력", mac_entry.MARKED)
+        self.assertTrue(entry.composing)
+        with patch.object(entry, "focus_get", return_value=entry.text), patch.object(mac_entry, "end_composition") as end:
+            mac_entry.returns.append(True)  # Shift+Return
+            entry.dispatch()
+            self.assertEqual(p.items, [])
+            mac_entry.returns.append(False)
+            entry.dispatch()
+            entry.dispatch()
+            end.assert_called_once()
+            entry.text.insert("insert", "글", mac_entry.MARKED)
+            with patch.object(mac_entry, "command_down", return_value=True):
+                entry.dispatch()
+            self.assertEqual((entry.composing, entry.get()), (False, "글"))
+            entry.replace_text("")
+        entry.unmapped(None)
+        self.assertEqual([i["text"] for i in p.items], ["한글 입력\n"])
+        self.assertFalse(entry.get())
+
+    @mac
+    def test_mac_undo_belongs_to_the_text_until_it_is_empty(self):
+        p, entry = self.panel, self.panel.entry
+        entry.replace_text("첫 일")
+        p.add()
+        entry.text.insert("insert", "작성 중")
+        entry.undo(None)
+        self.root.update()
+        self.assertEqual((entry.get(), len(p.items)), ("", 1))
+        # With a Korean input source on, Tk names the key "??" and only the character tells.
+        entry.on_command(SimpleNamespace(keysym="??", char="z"))
+        self.assertEqual(p.items, [])
+        with patch.object(self.app, "toggle_pin") as pin:
+            self.assertIsNone(entry.on_command(SimpleNamespace(keysym="??", char="p")))
+            self.app.korean_shortcut(SimpleNamespace(keysym="??", char="p"))
+            self.app.korean_shortcut(SimpleNamespace(keysym="p", char="p"))
+            pin.assert_called_once()
+
+    @mac
+    def test_mac_edit_dialog_keeps_text(self):
+        from todos import TodoEditDialog
+        original = "첫 줄\n" + "긴 한글 입력 확인 " * 12
+
+        def act(dialog, window):
+            self.assertEqual(dialog.entry.get(), original)
+            dialog.entry.replace_text("  ")
+            self.assertFalse(dialog.validate())
+            dialog.entry.replace_text(original + "끝")
+            dialog.ok()
+
+        self.show()
+        with patch.object(TodoEditDialog, "wait_window", act), patch.object(TodoEditDialog, "grab_set"):
+            self.assertEqual(TodoEditDialog(self.app, original).result, original + "끝")

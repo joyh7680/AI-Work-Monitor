@@ -236,8 +236,8 @@ class Dashboard:
         self.canvas.pack(fill="both", expand=True)
         self.listing = tk.Canvas(self.canvas, bg=BG, highlightthickness=0)
         self.todos = None
-        if WINDOWS:
-            from win_todos import TodoPanel
+        if MAC or WINDOWS:
+            from todos import TodoPanel
             self.todos = TodoPanel(self)
         self.canvas.bind("<Configure>", self.resize)
         self.canvas.bind("<Button-1>", self.button_click)
@@ -257,9 +257,13 @@ class Dashboard:
                 widget.bind("<Control-Button-1>", handler)
         root.bind("<Command-z>" if MAC else "<Control-z>", lambda e: self.undo())
         root.bind("<Escape>", lambda e: self.toggle_edit() if self.editing else None)
-        root.bind("<MouseWheel>", lambda e: self.scroll(-e.delta * (12 if MAC else 0.5)))
+        # Tk 9 reports a Mac wheel in steps of 120 like Windows, and touchpads through an event of their own.
+        root.bind("<MouseWheel>", lambda e: self.scroll(-e.delta * (12 if MAC and tk.TkVersion < 9 else 0.5)))
+        if MAC and tk.TkVersion >= 9:
+            from mac_entry import touchpad_delta
+            root.bind("<TouchpadScroll>", lambda e: self.scroll(-touchpad_delta(e)))
         for key, amount in (("Down", 60), ("Up", -60), ("Next", 280), ("Prior", -280), ("Home", -100000)):
-            root.bind("<"+key+">", lambda e, d=amount: None if isinstance(e.widget, tk.Entry) else self.scroll(d))
+            root.bind("<"+key+">", lambda e, d=amount: None if isinstance(e.widget, (tk.Entry, tk.Text)) else self.scroll(d))
         root.bind("<Control-m>", lambda e: self.toggle_size())
         root.bind("<Command-p>" if MAC else "<Control-p>", lambda e: self.toggle_pin())
         if MAC:
@@ -267,12 +271,22 @@ class Dashboard:
             root.createcommand("::tk::mac::LaunchURL", self.open_url)
             root.bind("<Command-w>", lambda e: self.close())
             root.bind("<Command-comma>", lambda e: self.settings_menu(None))
+            root.bind("<Command-Key>", self.korean_shortcut)
+            root.bind("<Control-Key>", lambda e: self.korean_shortcut(e, {"m": self.toggle_size}))
         root.protocol("WM_DELETE_WINDOW", self.close)
         self.claim_instance()
         if self.settings["pet"] or MENU:
             self.toggle_pet(True)
         threading.Thread(target=watch, args=(self.results, self.stop, self.pins), daemon=True).start()
         self.tick()
+
+    def korean_shortcut(self, e, actions=None):
+        from mac_entry import korean_shortcut
+        actions = actions or {"z": self.undo, "p": self.toggle_pin, "w": self.close,
+                              ",": lambda: self.settings_menu(None)}
+        action = actions.get(korean_shortcut(e))
+        if action:
+            action()
 
     def close(self):
         self.stop.set()

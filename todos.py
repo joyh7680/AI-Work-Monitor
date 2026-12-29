@@ -1,11 +1,17 @@
-"""Windows-only checklist, stored separately from AI sessions."""
+"""The day's checklist, stored separately from AI sessions."""
 from datetime import date, timedelta
 import json
+import sys
 import tkinter as tk
 from tkinter import messagebox, simpledialog
 
 from monitor import PREFERENCES
-from win_entry import WindowsEntry
+
+MAC = sys.platform == "darwin"
+if MAC:
+    from mac_entry import MacEntry as TaskEntry
+else:
+    from win_entry import WindowsEntry as TaskEntry
 
 BG, PAPER, INK, MUTED = "#FFFFFF", "#FFFFFF", "#1C1C1E", "#6B6B70"
 LINE, TEAL = "#ECEBE7", "#1F7A5C"
@@ -16,6 +22,9 @@ class TodoEditDialog(simpledialog.Dialog):
     def __init__(self, app, text):
         self.app = app
         self.original = text
+        if MAC:  # Tk 9.1 dropped a command that tkinter's dialogs still call.
+            app.root.tk.eval("if {[info commands ::tk::unsupported::MacWindowStyle] eq {}} "
+                             "{namespace eval ::tk::unsupported {proc MacWindowStyle args {}}}")
         super().__init__(app.root, "할 일 수정")
 
     def body(self, master):
@@ -25,9 +34,11 @@ class TodoEditDialog(simpledialog.Dialog):
         master.configure(bg=BG, padx=px(12), pady=px(8))
         tk.Label(master, text="할 일   ·   Shift+Enter로 줄바꿈", font=self.app.typeface(13, True),
                  bg=BG, fg=INK).pack(anchor="w", pady=(0,px(6)))
-        border = tk.Frame(master, bg=PAPER, highlightbackground=TEAL, highlightthickness=1)
+        border = tk.Frame(master, bg=TEAL)  # Shows as a one-pixel line around the white field.
         border.pack(fill="x")
-        self.entry = WindowsEntry(border, self.app, self.ok, cancel=self.cancel, initial=self.original)
+        field = tk.Frame(border, bg=PAPER)
+        field.pack(fill="x", padx=1, pady=1)
+        self.entry = TaskEntry(field, self.app, self.ok, cancel=self.cancel, initial=self.original)
         self.entry.configure(width=px(302), height=px(30)+(self.entry.MAX_LINES-1)*self.entry.line_height)
         self.entry.pack(padx=px(10), pady=px(5))
         return self.entry
@@ -38,6 +49,13 @@ class TodoEditDialog(simpledialog.Dialog):
         buttons.pack(anchor="e", padx=px(17), pady=(0,px(14)))
         for label, action, bg, fg in (("취소", self.cancel, PAPER, MUTED),
                                       ("저장", self.ok, TEAL, PAPER)):
+            if MAC:  # Aqua buttons ignore these colors, so draw the same button.
+                button = tk.Canvas(buttons, width=px(66), height=px(32), bg=BG, highlightthickness=0, cursor="hand2")
+                self.app.box(button, 1, 1, 65, 31, bg, 8, LINE if bg == PAPER else "")
+                self.app.text(button, 33, 16, label, 13, fg, True, "center")
+                button.bind("<Button-1>", lambda e, run=action: run())
+                button.pack(side="left", padx=(px(8),0))
+                continue
             tk.Button(buttons, text=label, command=action, font=self.app.typeface(13, True),
                       bg=bg, fg=fg, activebackground=bg, activeforeground=fg,
                       width=7, pady=px(5), relief="flat", cursor="hand2").pack(side="left", padx=(px(8),0))
@@ -66,14 +84,15 @@ class TodoPanel:
         self.loaded = False
         self.panel = tk.Canvas(dashboard.canvas, bg=BG, highlightthickness=0)
         self.rows = tk.Canvas(self.panel, bg=BG, highlightthickness=0)
-        self.entry = WindowsEntry(self.panel, dashboard, self.add, on_lines_changed=self.draw)
+        self.entry = TaskEntry(self.panel, dashboard, self.add, on_lines_changed=self.draw)
         self.strike = dashboard.typeface(14,False).copy()
         self.strike.configure(overstrike=True)
         self.menu = tk.Menu(self.panel, tearoff=False)
         self.panel.bind("<Button-1>", self.click)
         self.panel.bind("<Motion>", lambda e: self.panel.config(cursor="hand2" if self.hit(e) else ""))
         self.rows.bind("<Button-1>", self.row_click)
-        self.rows.bind("<Button-3>", self.row_menu)
+        for button in ("<Button-3>", "<Button-2>", "<Control-Button-1>") if MAC else ("<Button-3>",):
+            self.rows.bind(button, self.row_menu)
         self.rows.bind("<Motion>", lambda e: self.rows.config(cursor="hand2" if self.row_at(e) is not None else ""))
 
     def show(self, width, height):
@@ -241,7 +260,7 @@ class TodoPanel:
         self.rows.place(x=0,y=px(120+extra),width=px(w),height=px(self.viewport))
         app.text(c,17,h-20,"Enter로 추가  ·  Shift+Enter로 줄바꿈",12,MUTED)
         if self.history:
-            app.text(c,w-17,h-20,"실행 취소  Ctrl+Z",12,TEAL,True,"e")
+            app.text(c,w-17,h-20,"실행 취소  ⌘Z" if MAC else "실행 취소  Ctrl+Z",12,TEAL,True,"e")
             self.actions.append((w-145,h-37,w-10,h,self.undo))
         self.draw_rows()
 
