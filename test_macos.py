@@ -105,7 +105,8 @@ class MacTest(unittest.TestCase):
         cls = dashboard["Dashboard"]
         settings = Mock()
         settings.__getitem__ = Mock(return_value=False)
-        with patch.dict(cls.__init__.__globals__, {"tk": Mock(), "HiddenTasks": Mock(),
+        with patch.dict(sys.modules, {"todos": Mock()}), \
+                patch.dict(cls.__init__.__globals__, {"tk": Mock(TkVersion=8.6), "macwindow": Mock(), "HiddenTasks": Mock(),
                                                    "Settings": Mock(return_value=settings),
                                                    "PID_FILE": Mock(), "SHOW_REQUEST": Mock()}), \
                 patch("threading.Thread.start"), patch.object(cls, "tick"):
